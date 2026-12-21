@@ -16,7 +16,8 @@ vi.mock('fabric', () => ({
     async loadFromJSON() {}
     async dispose() {}
   },
-  FabricImage: class {}, IText: class {}, Path: class {}, PencilBrush: class {}, StaticCanvas: class {}
+  FabricImage: class {}, IText: class {}, Path: class {}, PencilBrush: class {}, StaticCanvas: class {},
+  Rect: class {}, Ellipse: class {}, Polygon: class {}
 }));
 vi.mock('./canvas-flow.mjs', () => ({
   normalizeFlowContent: () => null,
@@ -185,6 +186,34 @@ it('fits when a hidden container becomes visible and preserves subsequent manual
   expect(host.querySelector('.canvas-note-zoom-reset').textContent).toBe('100%');
   expect(parseFloat(host.querySelector('.canvas-note-page').style.width)).toBe(794);
   expect(editor.content()).toEqual(before);
+});
+
+it('lists every shape as its own tool, grouped in a logical order', () => {
+  const group = host.querySelector('.canvas-note-tool-group');
+  const sequence = Array.from(group.children, element => element.dataset.tool
+    ?? (element.classList.contains('canvas-note-tool-divider') ? '|' : 'attachment'));
+  expect(sequence).toEqual([
+    'select', '|', 'pen', 'highlight', 'eraser', '|',
+    'line', 'arrow', 'rectangle', 'ellipse', '|',
+    'text', 'flow-text', '|', 'image', 'attachment'
+  ]);
+});
+
+it('offers fill only while a closed-shape tool is active', () => {
+  const fill = host.querySelector('.canvas-note-shape-fill');
+  expect(fill.hidden).toBe(true);
+  host.querySelector('[data-tool="rectangle"]').click();
+  expect(fill.hidden).toBe(false);
+  fill.click();
+  expect(fill.getAttribute('aria-pressed')).toBe('true');
+  host.querySelector('[data-tool="ellipse"]').click();
+  expect(fill.hidden).toBe(false);
+  expect(fill.getAttribute('aria-pressed')).toBe('true');
+  host.querySelector('[data-tool="arrow"]').click();
+  expect(fill.hidden).toBe(true);
+  expect(host.querySelector('.canvas-note-width').hidden).toBe(false);
+  host.querySelector('[data-tool="select"]').click();
+  expect(fill.hidden).toBe(true);
 });
 
 it('removes the wheel listener on destroy', async () => {

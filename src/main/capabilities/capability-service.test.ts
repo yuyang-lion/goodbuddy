@@ -26,6 +26,7 @@ import {
   MemoryBrowserProfileStore
 } from './browser-profile-service'
 import { CapabilityDiagnostics } from './capability-diagnostics'
+import { COMPUTER_USE_MCP_SERVER_ID } from '../computer-use/cua-driver'
 
 const temporaryDirectories: string[] = []
 
@@ -167,7 +168,12 @@ describe('CapabilityService', () => {
     delete stored.builtinMcpServers.obsidian
     delete stored.builtinMcpServers['story-graph']
     stored.version = version
-    if (version === 5) delete stored.builtinMcpServers['builtin-browser']
+    if (version === 5) {
+      delete stored.builtinMcpServers['builtin-browser']
+      delete stored.builtinMcpServers['computer-use']
+    }
+    // Versions before 8 also stored the Linux desktop preview.
+    stored.computerCapabilities['linux-desktop-control'] = { enabled: false, browserProfileId: null }
     if (version === 1) {
       delete stored.builtinMcpServers
       delete stored.webSearch
@@ -272,9 +278,7 @@ describe('CapabilityService', () => {
       service.getComputerCapabilityStatus('host-browser-control')
     ).resolves.toEqual({ enabled: true, supported: true })
 
-    await service.setComputerCapabilityEnabled(
-      'host-browser-control',
-      false
+    await service.setBuiltinMcpServerEnabled('builtin-browser', false
     )
     await expect(
       service.getComputerCapabilityStatus('host-browser-control')
@@ -316,6 +320,57 @@ describe('CapabilityService', () => {
     })
   })
 
+  it('keeps Computer Use off until the bundled driver exists, then serves it as stdio MCP', async () => {
+    const { directory, service: withoutDriver } = await createService()
+    await expect(withoutDriver.setBuiltinMcpServerEnabled('computer-use', true))
+      .rejects.toThrow('未包含 Cua Driver')
+
+    const driverDirectory = join(directory, 'cua-driver')
+    await mkdir(driverDirectory, { recursive: true })
+    const installation = {
+      executable: join(driverDirectory, 'cua-driver'),
+      policyFile: join(driverDirectory, 'goodbuddy-policy.rego')
+    }
+    await writeFile(installation.executable, '', { mode: 0o755 })
+    await writeFile(installation.policyFile, 'package cua.policy\n')
+    const { service } = await createService({ computerUse: installation })
+    expect((await service.getSnapshot()).builtinMcpServers).toContainEqual({
+      id: 'computer-use', enabled: false, assignments: ['model', 'opencode', 'continue', 'pi'], available: true
+    })
+    await expect(service.getResolvedMcpServers('model')).resolves.toEqual([])
+
+    await service.setBuiltinMcpServerEnabled('computer-use', true)
+    await service.setBuiltinMcpServerAssignments('computer-use', ['model', 'opencode'])
+    const [server] = await service.getResolvedMcpServers('opencode')
+    expect(server).toMatchObject({
+      id: COMPUTER_USE_MCP_SERVER_ID,
+      transport: 'stdio',
+      command: installation.executable,
+      args: ['mcp', '--direct'],
+      assignments: ['model', 'opencode'],
+      environment: {
+        DO_NOT_TRACK: '1',
+        CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false',
+        CUA_DRIVER_RS_UPDATE_CHECK: 'false',
+        CUA_DRIVER_POLICY_FILE: installation.policyFile
+      }
+    })
+    expect(server?.environment).toHaveProperty('CUA_DRIVER_PERMISSION_MODE', undefined)
+    await expect(service.getResolvedMcpServers('continue')).resolves.toEqual([])
+    await expect(service.getResolvedMcpServers('deepseek-harness')).resolves.toEqual([])
+    await expect(service.getEnabledBuiltinMcpServerIds('model')).resolves.toContain('computer-use')
+    // Remote projects run elsewhere, so they never drive this desktop.
+    await expect(service.getResolvedMcpServers('opencode', { remoteProject: true })).resolves.toEqual([])
+    await expect(service.getEnabledBuiltinMcpServerIds('model', { remoteProject: true }))
+      .resolves.not.toContain('computer-use')
+    // The synthesized server never appears among user-configured servers.
+    expect((await service.getSnapshot()).mcpServers).toEqual([])
+
+    await rm(installation.executable)
+    await expect(service.getResolvedMcpServers('model')).resolves.toEqual([])
+    await expect(service.getEnabledBuiltinMcpServerIds('model')).resolves.not.toContain('computer-use')
+  })
+
   it('persists built-in MCP enablement and supported runtime assignments', async () => {
     const { filePath, builtinRoot, importedRoot, service } =
       await createService()
@@ -347,6 +402,12 @@ describe('CapabilityService', () => {
           id: 'obsidian',
           enabled: false,
           assignments: ['model', 'opencode', 'continue', 'pi']
+        },
+        {
+          id: 'computer-use',
+          enabled: false,
+          assignments: ['model', 'opencode', 'continue', 'pi'],
+          available: false
         }
       ]
     })
@@ -934,6 +995,34 @@ describe('CapabilityService', () => {
     ).resolves.toHaveLength(1)
   })
 
+  it('leaves tools that operate this desktop out of remote projects', async () => {
+    const { service } = await createService()
+    const base = {
+      description: '',
+      enabled: true,
+      allowDynamicTools: false,
+      assignments: ['model'] as ['model'],
+      secret: { action: 'keep' as const }
+    }
+    await service.saveMcpServer(undefined, { ...base, name: 'Files', transport: 'stdio', command: 'node', args: ['server.js'] })
+    await service.saveMcpServer(undefined, { ...base, name: 'Cloud', transport: 'http', url: 'https://mcp.example.com/mcp' })
+    await service.saveMcpServer(undefined, { ...base, name: 'Loopback', transport: 'sse', url: 'http://127.0.0.1:9000/sse' })
+    const names = async (remoteProject?: boolean): Promise<string[]> =>
+      (await service.getResolvedMcpServers('model', { remoteProject })).map((server) => server.name)
+    expect(await names()).toEqual(['Files', 'Cloud', 'Loopback'])
+    expect(await names(false)).toEqual(['Files', 'Cloud', 'Loopback'])
+    expect(await names(true)).toEqual(['Cloud'])
+
+    await service.setBuiltinMcpServerEnabled('obsidian', true)
+    const local = await service.getEnabledBuiltinMcpServerIds('model')
+    const remote = await service.getEnabledBuiltinMcpServerIds('model', { remoteProject: true })
+    expect(local).toContain('obsidian')
+    expect(remote).toEqual(
+      local.filter((id) => !['obsidian', 'builtin-browser', 'computer-use'].includes(id))
+    )
+    expect(remote).toEqual(expect.arrayContaining(['story-graph', 'knowledge-base', 'magic-notes', 'goodbuddy-config']))
+  })
+
   it('preserves stored OpenCode MCP assignments', async () => {
     const { filePath, builtinRoot, importedRoot } = await createService()
     await writeFile(
@@ -1043,10 +1132,6 @@ describe('CapabilityService', () => {
         expect.objectContaining({
           id: 'host-browser-control',
           enabled: true
-        }),
-        expect.objectContaining({
-          id: 'linux-desktop-control',
-          enabled: false
         })
       ],
       webSearch: {
@@ -1055,7 +1140,7 @@ describe('CapabilityService', () => {
       }
     })
     const persisted = await readFile(filePath, 'utf8')
-    expect(persisted).toContain('"version": 7')
+    expect(persisted).toContain('"version": 8')
     expect(persisted).toContain(credential)
     expect(persisted).not.toContain('preserved-secret')
   })
@@ -1091,7 +1176,7 @@ describe('CapabilityService', () => {
     await expect(service.getSnapshot()).resolves.toMatchObject({
       webSearch: { enabled: true }
     })
-    expect(await readFile(filePath, 'utf8')).toContain('"version": 7')
+    expect(await readFile(filePath, 'utf8')).toContain('"version": 8')
   })
 
   it('migrates v3 MCP servers with dynamic tools disabled', async () => {
@@ -1141,7 +1226,7 @@ describe('CapabilityService', () => {
       ]
     })
     const persisted = await readFile(filePath, 'utf8')
-    expect(persisted).toContain('"version": 7')
+    expect(persisted).toContain('"version": 8')
     expect(persisted).toContain('"allowDynamicTools": false')
   })
 
@@ -1183,7 +1268,7 @@ describe('CapabilityService', () => {
         })
       ])
     })
-    expect(await readFile(filePath, 'utf8')).toContain('"version": 7')
+    expect(await readFile(filePath, 'utf8')).toContain('"version": 8')
   })
 
   it.each([true, false])('preserves the legacy browser switch (%s) during migration', async (enabled) => {
@@ -1239,7 +1324,7 @@ describe('CapabilityService', () => {
         }
       ])
     })
-    expect(await readFile(filePath, 'utf8')).toContain('"version": 7')
+    expect(await readFile(filePath, 'utf8')).toContain('"version": 8')
   })
 
   it('adds Pi once to settings saved before Pi existed and keeps a later removal', async () => {
@@ -1283,7 +1368,7 @@ describe('CapabilityService', () => {
       version: number
       skills: Record<string, { assignments: string[] }>
     }
-    expect(stored.version).toBe(7)
+    expect(stored.version).toBe(8)
     // Skills gain Pi only when they served all Agent Runtimes; narrowed choices stay narrowed.
     expect(stored.skills.everywhere?.assignments).toContain('pi')
     expect(stored.skills['opencode-only']?.assignments).toEqual(['opencode'])
@@ -1389,6 +1474,18 @@ describe('CapabilityService', () => {
   })
 
   it('gates enablement on the supported platform and architecture', async () => {
+    const unsupported = await createService({
+      platform: 'freebsd',
+      architecture: 'x64',
+      electronTarget: true,
+      browserProfiles: new BrowserProfileService(
+        new MemoryBrowserProfileStore()
+      )
+    })
+    await expect(
+      unsupported.service.setBuiltinMcpServerEnabled('builtin-browser', true
+      )
+    ).rejects.toThrow('不支持')
     const { service } = await createService({
       platform: 'darwin',
       architecture: 'arm64',
@@ -1398,15 +1495,7 @@ describe('CapabilityService', () => {
       )
     })
 
-    await expect(
-      service.setComputerCapabilityEnabled(
-        'linux-desktop-control',
-        true
-      )
-    ).rejects.toThrow('不支持')
-    const snapshot = await service.setComputerCapabilityEnabled(
-      'host-browser-control',
-      true
+    const snapshot = await service.setBuiltinMcpServerEnabled('builtin-browser', true
     )
     expect(snapshot.computerCapabilities).toEqual(
       expect.arrayContaining([
@@ -1584,7 +1673,7 @@ describe('CapabilityService', () => {
       ),
       diagnostics
     })
-    await service.setComputerCapabilityEnabled('host-browser-control', true)
+    await service.setBuiltinMcpServerEnabled('builtin-browser', true)
     const report = await service.diagnoseComputerCapability(
       'host-browser-control'
     )
@@ -1603,11 +1692,9 @@ describe('CapabilityService', () => {
       ),
       diagnostics
     })
-    await outsideElectron.service.setComputerCapabilityEnabled('host-browser-control', false)
+    await outsideElectron.service.setBuiltinMcpServerEnabled('builtin-browser', false)
     await expect(
-      outsideElectron.service.setComputerCapabilityEnabled(
-        'host-browser-control',
-        true
+      outsideElectron.service.setBuiltinMcpServerEnabled('builtin-browser', true
       )
     ).rejects.toThrow('诊断不可用')
     await expect(
@@ -1618,65 +1705,42 @@ describe('CapabilityService', () => {
     delete process.env.GOODBUDDY_CAPABILITY_SERVICE_SECRET
   })
 
-  it('keeps Linux desktop unavailable without a registered native adapter', async () => {
-    const { service } = await createService({
-      platform: 'linux',
-      architecture: 'x64',
-      electronTarget: true,
-      browserProfiles: new BrowserProfileService(
-        new MemoryBrowserProfileStore()
-      )
-    })
+  it('upgrades version 7 settings to version 8 without the Linux desktop preview', async () => {
+    const { service, filePath, builtinRoot, importedRoot } = await createService()
+    await service.setBuiltinMcpServerEnabled('knowledge-base', false)
+    const stored = JSON.parse(await readFile(filePath, 'utf8'))
+    expect(stored.version).toBe(8)
+    stored.version = 7
+    delete stored.builtinMcpServers['computer-use']
+    stored.computerCapabilities['linux-desktop-control'] = { enabled: false, browserProfileId: null }
+    await writeFile(filePath, JSON.stringify(stored))
 
-    await expect(
-      service.setComputerCapabilityEnabled(
-        'linux-desktop-control',
-        true
-      )
-    ).rejects.toThrow('不支持')
-    await expect(
-      service.getComputerCapabilityStatus('linux-desktop-control')
-    ).resolves.toEqual({ enabled: false, supported: false })
+    const reloaded = new CapabilityService(filePath, builtinRoot, importedRoot, cipher)
+    const snapshot = await reloaded.getSnapshot()
+    expect(snapshot.warnings).toBeUndefined()
+    expect(snapshot.computerCapabilities?.map(({ id }) => id)).toEqual(['host-browser-control'])
+    expect(snapshot.builtinMcpServers).toContainEqual(
+      expect.objectContaining({ id: 'knowledge-base', enabled: false })
+    )
+    expect(snapshot.builtinMcpServers).toContainEqual(
+      expect.objectContaining({ id: 'computer-use', enabled: false })
+    )
+    const upgraded = JSON.parse(await readFile(filePath, 'utf8'))
+    expect(upgraded.version).toBe(8)
+    expect(upgraded.computerCapabilities).toEqual({
+      'host-browser-control': { enabled: true, browserProfileId: null }
+    })
   })
 
-  it('allows Linux desktop enablement with available injected diagnostics', async () => {
-    const diagnostics = new CapabilityDiagnostics(
-      ['linux-session', 'desktop-driver', 'desktop-permissions'].map(
-        (id) => ({
-          id,
-          run: async () => ({
-            status: 'available' as const,
-            summary: `${id} ready`
-          })
-        })
-      )
-    )
-    const { service } = await createService({
-      platform: 'linux',
-      architecture: 'arm64',
-      electronTarget: true,
-      browserProfiles: new BrowserProfileService(
-        new MemoryBrowserProfileStore()
-      ),
-      diagnostics,
-      availableComputerCapabilityImplementations: [
-        'managed-browser-driver',
-        'managed-linux-desktop-driver'
-      ]
-    })
-
-    await expect(
-      service.setComputerCapabilityEnabled(
-        'linux-desktop-control',
-        true
-      )
-    ).resolves.toMatchObject({
-      computerCapabilities: expect.arrayContaining([
-        expect.objectContaining({
-          id: 'linux-desktop-control',
-          enabled: true
-        })
-      ])
-    })
+  it('refuses settings written by a newer GoodBuddy instead of resetting them', async () => {
+    const { service, filePath, builtinRoot, importedRoot } = await createService()
+    await service.setBuiltinMcpServerEnabled('knowledge-base', false)
+    const stored = JSON.parse(await readFile(filePath, 'utf8'))
+    stored.version = 9
+    const contents = JSON.stringify(stored)
+    await writeFile(filePath, contents)
+    await expect(new CapabilityService(filePath, builtinRoot, importedRoot, cipher).getSnapshot())
+      .rejects.toThrow('不支持能力设置版本 9')
+    expect(await readFile(filePath, 'utf8')).toBe(contents)
   })
 })

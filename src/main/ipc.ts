@@ -3,7 +3,6 @@ import { startScheduleRunLimit } from './assistant/schedule-run-limit'
 import { registerKnowledgeIpcHandlers } from './knowledge/knowledge-ipc'
 import type { DesktopUpdateService } from './desktop-update-service'
 import type { DeviceSharingService } from './device-sharing-service'
-import { runCleanupBeforeDeadline } from './shutdown'
 import { registerModelSettingsIpcHandlers } from './model-settings-ipc'
 import { knowledgeReferenceKey, toKnowledgeReference } from '../shared/knowledge-reference'
 import { buildRuntimeHistory } from '../shared/runtime-history'
@@ -1438,34 +1437,28 @@ export function registerIpcHandlers(
       }
     )
 
-  const requestRendererPersistence = async (strict = false): Promise<void> => {
+  const requestRendererPersistence = async (): Promise<void> => {
     if (
       !rendererPersistenceReady ||
       window.isDestroyed() ||
       (typeof window.webContents.isDestroyed === 'function' &&
         window.webContents.isDestroyed())
     ) {
-      if (strict) throw new Error('界面尚未准备好保存，请稍后重试更新')
       return
     }
     const requestId = randomUUID()
-    const completion = new Promise<void>((resolve, reject) => {
-      const finish = (failure?: string): void => {
+    const completion = new Promise<void>((resolve) => {
+      const finish = (): void => {
         clearTimeout(timeout)
         pendingRendererPersistence.delete(requestId)
-        if (strict && failure !== undefined) reject(new Error(failure || '界面保存失败'))
-        else resolve()
+        resolve()
       }
       pendingRendererPersistence.set(requestId, finish)
-      const timeout = setTimeout(() => finish('界面保存确认超时，未启动更新'), strict ? 15_000 : 1_500)
+      const timeout = setTimeout(finish, 1_500)
       timeout.unref?.()
     })
     try {
-      window.webContents.send(
-        ipcChannels.appRendererPersistenceRequest,
-        requestId,
-        ...(strict ? ['update'] : [])
-      )
+      window.webContents.send(ipcChannels.appRendererPersistenceRequest, requestId)
     } catch (error) {
       pendingRendererPersistence.get(requestId)?.(error instanceof Error ? error.message : String(error))
     }
@@ -2414,10 +2407,17 @@ export function registerIpcHandlers(
       const magicNotesToolEnabled =
         applicationSettings?.magicNotesEnabled ?? false
       const requestRuntimeTarget = runtimeTargetFor(requestRuntime)
+      const scheduleProject = schedule.projectId
+        ? await assistantDatabase.getProject(schedule.projectId)
+        : undefined
+      const scheduleExecutionSpace = scheduleProject
+        ? spaceResolver.resolveProject(scheduleProject)
+        : undefined
       const enabledBuiltinMcpServers = requestRuntimeTarget
         ? capabilityService.getEnabledBuiltinMcpServerIds
           ? await capabilityService.getEnabledBuiltinMcpServerIds(
-              requestRuntimeTarget
+              requestRuntimeTarget,
+              { remoteProject: scheduleExecutionSpace?.kind === 'ssh' }
             )
           : builtinMcpServerIdSchema.options.filter(
               (id): boolean => id !== 'builtin-browser' && id !== 'obsidian'
@@ -2426,8 +2426,8 @@ export function registerIpcHandlers(
       const configAccess = goodbuddyConfigService &&
         requestRuntime.capability !== 'image-generation' &&
         enabledBuiltinMcpServers.includes('goodbuddy-config') ? 'write' : 'none'
-      const configExecutionSpace = configAccess !== 'none' && schedule.projectId
-        ? spaceResolver.resolveProject(await assistantDatabase.getProject(schedule.projectId))
+      const configExecutionSpace = configAccess !== 'none'
+        ? scheduleExecutionSpace
         : undefined
       const configWorkspacePath = configAccess === 'none'
         ? undefined
@@ -3811,6 +3811,12 @@ export function registerIpcHandlers(
         ? 'write'
         : 'none'
     const selectedRuntimeTarget = runtimeTargetFor(selectedRuntime)
+    const configProject = enrichedRequest.projectId
+      ? await assistantDatabase.getProject(enrichedRequest.projectId)
+      : undefined
+    const configExecutionSpace = configProject
+      ? spaceResolver.resolveProject(configProject)
+      : undefined
     const [
       applicationSettings,
       webSearchCapability,
@@ -3827,7 +3833,8 @@ export function registerIpcHandlers(
       selectedRuntimeTarget
         ? capabilityService.getEnabledBuiltinMcpServerIds
           ? capabilityService.getEnabledBuiltinMcpServerIds(
-              selectedRuntimeTarget
+              selectedRuntimeTarget,
+              { remoteProject: configExecutionSpace?.kind === 'ssh' }
             )
           : builtinMcpServerIdSchema.options.filter(
               (id): boolean => id !== 'builtin-browser' && id !== 'obsidian'
@@ -3838,12 +3845,6 @@ export function registerIpcHandlers(
       applicationSettings?.magicNotesEnabled ?? false
     const webSearchEnabled =
       webSearchCapability?.enabled === true
-    const configProject = enrichedRequest.projectId
-      ? await assistantDatabase.getProject(enrichedRequest.projectId)
-      : undefined
-    const configExecutionSpace = configProject
-      ? spaceResolver.resolveProject(configProject)
-      : undefined
     // Remote events key their context metrics by the selection actually used.
     const remoteEventSelection =
       enrichedRequest.runtimeSelection ??
@@ -5857,30 +5858,9 @@ export function registerIpcHandlers(
     const office = getOfficeService?.()
     if (office?.hasSessions && !await office.closeAll()) throw new Error('请先保存或关闭打开的文档，再重启更新')
     if (shuttingDown || executionPaused) throw new Error('应用正在退出或维护，请稍后更新')
+    // The normal quit path flushes renderer state and drains in-flight work once.
     executionPaused = true
-    const resume = (): void => {
-      executionPaused = false
-      if (!window.isDestroyed()) window.setEnabled(true)
-    }
-    try {
-      if (activeRequests.size || preparingRequestConversations.size || contextImports || clearLocalDataOperation) {
-        throw new Error('仍有任务或文件操作正在进行，请完成后重启更新')
-      }
-      const tasks = await assistantDatabase.listTasks()
-      if (tasks.some(task => ['queued', 'running', 'waiting_approval'].includes(task.status))) {
-        throw new Error('仍有排队、运行或等待处理的任务，请完成后重启更新')
-      }
-      // Prevent new edits between the renderer's persistence ACK and app.quit().
-      window.setEnabled(false)
-      await requestRendererPersistence(true)
-      if (!await runCleanupBeforeDeadline(waitForRendererQuiescence(), 5_000, () => undefined)) {
-        throw new Error('仍有后台操作未完成，未启动更新，请稍后重试')
-      }
-      return resume
-    } catch (error) {
-      resume()
-      throw error
-    }
+    return () => { executionPaused = false }
   })
 
   registerHandler(ipcChannels.releaseNotesGetPending, (event) => {

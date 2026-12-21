@@ -1,3 +1,4 @@
+import { bundledDeepSeekHarnessVersion } from './bundled-runtimes'
 import {
   mkdir,
   mkdtemp,
@@ -425,12 +426,12 @@ function createInProcessLaunch(
         workspace: options.cwd,
         dshHome,
         baseUrl: options.baseUrl,
-        api: 'openai-completions',
+        api: options.api ?? 'openai-completions',
         provider: 'goodbuddy',
         model: options.model,
         supportsImageInput: options.supportsImageInput,
         requestHeaders: options.requestHeaders,
-        harnessVersion: '0.2.1-rc.2',
+        harnessVersion: bundledDeepSeekHarnessVersion,
         credentialRefs: options.credentialRefs,
         skillPackages: options.skillPackages,
         extensionPackages: options.extensionPackages,

@@ -12,6 +12,9 @@
 直连模型使用 GoodBuddy 的 G 标志，不再显示 ✨；完整名称（含“直连模型”）见提示与无障碍名称。
 图标随应用打包，运行时不联网获取，来源见 `src/renderer/src/RuntimeBrandIcon.tsx`。
 
+所有 Runtime 的设置（默认 Runtime、模型来源、程序路径、Pi 连接）在“管理应用 → Runtime”中，系统设置不再有
+Agent Runtime 分类；契约见 [选择契约 3.3](./contracts/selection.md#33-runtime-设置应用中心)。
+
 ## 聊天与执行
 
 | 能力 | 直连模型 | OpenCode | Continue | DeepSeek Harness | Pi | Droid |
@@ -19,7 +22,7 @@
 | 交付方式 | 主程序自带 | 随安装包 | 随安装包 | 随安装包 | 随安装包内置；应用中心可重装、离线导入，手动安装优先 | 计划经应用市场，不随主包 |
 | 本地聊天 | 已实现 | 已实现，受管/外部 Server | 已实现，适配 Host | 已实现，固定 Host | 已实现，UtilityProcess 宿主加载 Pi SDK | 上游已测，未接入 |
 | 托管 SSH | 已接通；模型循环在桌面，工作区工具在 Agent，见[验证记录](./providers/direct-model/progress.md#2026-10-25-远端直连模型) | 已实现 | 已实现 | 不支持 | 不支持 | 设计中 |
-| GoodBuddy 模型连接 | 已实现，文本/图像生成分开 | 受管模式已实现 | 已实现 | 兼容 API-key Chat Completions | 已实现；Chat Completions、Responses、Anthropic Messages 均有真实模型验证 | Responses 已测，未接入 |
+| GoodBuddy 模型连接 | 已实现，文本/图像生成分开 | 受管模式已实现 | 已实现 | 已实现；API-key Chat Completions、Responses、Anthropic Messages 均有真实模型验证（本地 Host，2026-12-16） | 已实现；Chat Completions、Responses、Anthropic Messages 均有真实模型验证 | Responses 已测，未接入 |
 | 自有模型配置 | 不适用 | 支持，外部 Server 使用自身配置 | 支持 | 依赖解析到兼容平台 profile，非任意 DSH 配置导入 | 不支持，不读取 `~/.pi` | 计划由 GoodBuddy 管理 BYOK |
 | 本地聊天自定义 body | 支持 | 未透传 | 支持 | 未透传 | 支持；推理参数经此配置，推理输出仅在 Responses 上真实确认 | 未接入 |
 | 图片输入 | 已实现，按 `supportsImageInput`，未启用时报错 | 已实现；有 GoodBuddy 模型连接时按 `supportsImageInput` 校验，自有配置不校验 | 已实现；有模型连接时校验，同 OpenCode | 已实现，按 `supportsImageInput`，启动时与 Harness 能力比对 | 已实现，按 `supportsImageInput`；未做真实模型验证 | 未接入 |

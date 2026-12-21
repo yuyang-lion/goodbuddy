@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { openCodeDynamicToolsPlugin } from "./opencode-dynamic-tools-plugin";
+import { getEffectiveContextTriggerTokens } from "../../shared/context-window";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type {
   AgentQuestionAnswer,
@@ -159,10 +160,12 @@ type OpenCodeProviderConfig = {
           provider: {
             npm: string;
           };
+          limit?: { context: number; input: number; output: number };
         }
       >;
     }
   >;
+  compaction?: { reserved: number };
 };
 
 type OpenCodeProviderDescriptor = {
@@ -215,8 +218,10 @@ function resolveOpenCodeProvider(
 
 function createOpenCodeProviderConfig(
   profile: ResolvedModelProfile,
+  compactionTriggerTokens?: number,
 ): OpenCodeProviderConfig {
   const provider = resolveOpenCodeProvider(profile);
+  const limit = openCodeModelLimit(profile, compactionTriggerTokens);
   const options: {
     apiKey?: string;
     baseURL: string;
@@ -251,22 +256,37 @@ function createOpenCodeProviderConfig(
             provider: {
               npm: provider.npm,
             },
-            // Without a context limit OpenCode never compacts automatically.
-            ...(profile.contextWindowTokens
-              ? {
-                  limit: {
-                    context: profile.contextWindowTokens,
-                    output:
-                      profile.maximumOutputTokens ??
-                      Math.min(32_000, Math.floor(profile.contextWindowTokens / 4)),
-                  },
-                }
-              : {}),
+            ...(limit ? { limit } : {}),
           },
         },
       },
     },
+    // OpenCode compacts once the last call's tokens reach limit.input - reserved;
+    // reserved 0 makes limit.input the exact trigger.
+    ...(limit ? { compaction: { reserved: 0 } } : {}),
   };
+}
+
+/**
+ * OpenCode never compacts without a context limit, and with the model's full
+ * window it compacts only near that window (1M models overflow first). Align
+ * its trigger with GoodBuddy's compression setting instead.
+ */
+function openCodeModelLimit(
+  profile: ResolvedModelProfile,
+  triggerTokens: number | undefined,
+): { context: number; input: number; output: number } | undefined {
+  const window = profile.contextWindowTokens;
+  if (!window && triggerTokens === undefined) return undefined;
+  const trigger =
+    triggerTokens === undefined
+      ? undefined
+      : getEffectiveContextTriggerTokens({ triggerTokens, contextWindowTokens: window });
+  const output =
+    profile.maximumOutputTokens ??
+    Math.min(32_000, Math.floor((window ?? trigger!) / 4));
+  const context = window ?? trigger! + output;
+  return { context, input: trigger ?? Math.max(0, context - output), output };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -497,6 +517,12 @@ export function openCodePromptContextTokens(message: AssistantMessage): number {
   return isSafeTokenCount(total) ? total : 0;
 }
 
+/** Size of a compaction summary: the output of the compaction call, or 0. */
+export function openCodeSummaryTokens(message: AssistantMessage): number {
+  const { output } = message.tokens;
+  return isSafeTokenCount(output) ? output : 0;
+}
+
 /**
  * Context after one model call: its prompt plus its output, which the next
  * call resends (reasoning is reported separately and not counted). Matches
@@ -531,6 +557,7 @@ export class OpenCodeCompactionTracker {
       requestId: this.requestId,
       type: "context-compression",
       scope: "conversation",
+      nativeRuntime: "opencode",
       state,
       estimatedBeforeTokens,
       ...(estimatedAfterTokens === undefined ? {} : { estimatedAfterTokens }),
@@ -546,9 +573,13 @@ export class OpenCodeCompactionTracker {
         // Before = the context the last real call sent; OpenCode may prune
         // tool output for the compaction prompt, so that is only a fallback.
         const beforeTokens = this.lastContextTokens || openCodePromptContextTokens(message);
+        const summaryTokens = openCodeSummaryTokens(message);
         this.states.set(message.id, "completed");
         this.awaitingAfter = { beforeTokens };
-        return [event("completed", beforeTokens)];
+        return [{
+          ...event("completed", beforeTokens),
+          ...(summaryTokens > 0 ? { summaryTokens } : {}),
+        }];
       }
       if (state) return [];
       this.states.set(message.id, "started");
@@ -601,6 +632,8 @@ export type OpenCodeRuntimeOptions = {
   configPath: string;
   defaultWorkspace: string;
   modelProfile?: ResolvedModelProfile;
+  /** GoodBuddy's compression trigger; OpenCode compacts natively at the same point. */
+  compactionTriggerTokens?: number;
   skillInstructions?: string;
   skillPackages?: RuntimeSkillPackage[];
   sharedCacheRoot?: string;
@@ -1307,7 +1340,9 @@ export class OpenCodeRuntime implements AgentRuntime {
       if (dynamicToolsPluginPath) await writeFile(dynamicToolsPluginPath, openCodeDynamicToolsPlugin, "utf8");
       // GoodBuddy does not use native Git snapshots or their synchronous diffs.
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
-        ...(profile ? createOpenCodeProviderConfig(profile) : {}),
+        ...(profile
+          ? createOpenCodeProviderConfig(profile, this.options.compactionTriggerTokens)
+          : {}),
         ...skillConfig,
         ...(dynamicToolsPluginPath ? { plugin: [pathToFileURL(dynamicToolsPluginPath).href] } : {}),
         snapshot: false,
@@ -2771,6 +2806,10 @@ export class OpenCodeRuntime implements AgentRuntime {
         };
         const reportedMessageIds = new Set<string>();
         const compactionTracker = new OpenCodeCompactionTracker(request.requestId);
+        // OpenCode streams its compaction summary like a reply. It is context
+        // for the model, not output: OpenCode publishes the message before
+        // streaming it, so its deltas can be dropped by message ID.
+        const compactionMessageIds = new Set<string>();
         const childTaskIdsBySession = new Map<string, string>();
         let waitingForRetry = false;
         for await (const event of consumeEventSubscription(
@@ -2858,6 +2897,9 @@ export class OpenCodeRuntime implements AgentRuntime {
             event.properties.info.sessionID === sessionId &&
             event.properties.info.role === "assistant"
           ) {
+            if (isOpenCodeCompactionMessage(event.properties.info)) {
+              compactionMessageIds.add(event.properties.info.id);
+            }
             yield* compactionTracker.update(event.properties.info);
           }
           if (
@@ -2880,7 +2922,8 @@ export class OpenCodeRuntime implements AgentRuntime {
           if (
             event.type === "message.part.delta" &&
             event.properties.sessionID === sessionId &&
-            event.properties.delta
+            event.properties.delta &&
+            !compactionMessageIds.has(event.properties.messageID)
           ) {
             const reasoning =
               reasoningPartIds.has(event.properties.partID) ||
@@ -3479,9 +3522,11 @@ export class OpenCodeRuntime implements AgentRuntime {
         subscriptionSignal,
       );
       const usageEvents: RuntimeModelUsageEvent[] = [];
-      // The compaction call's prompt is the context before compression. The
-      // size after is only known from the next model call, so it is omitted.
+      // The compaction call's prompt is the context before compression and its
+      // output is the summary. The full size after is only known from the next
+      // model call, which completes the divider.
       let compactionPromptTokens = 0;
+      let compactionSummaryTokens = 0;
       const reportedMessageIds = new Set<string>();
       const usageCapture = (async () => {
         for await (const event of consumeEventSubscription(
@@ -3504,6 +3549,7 @@ export class OpenCodeRuntime implements AgentRuntime {
               usageEvents.push(usage);
               if (isOpenCodeCompactionMessage(event.properties.info)) {
                 compactionPromptTokens = openCodePromptContextTokens(event.properties.info);
+                compactionSummaryTokens = openCodeSummaryTokens(event.properties.info);
               }
             }
           }
@@ -3556,6 +3602,9 @@ export class OpenCodeRuntime implements AgentRuntime {
             detail: "OpenCode 已完成原生上下文压缩",
             ...(compactionPromptTokens > 0
               ? { contextTokensBefore: compactionPromptTokens }
+              : {}),
+            ...(compactionSummaryTokens > 0
+              ? { summaryTokens: compactionSummaryTokens }
               : {}),
           },
           ...(usageEvents.length > 0 ? { usageEvents } : {}),

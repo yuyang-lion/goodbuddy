@@ -240,6 +240,7 @@ import type {
 } from './ssh-host-contracts'
 import {
   optionalAgentRuntimeSelectionSchema,
+  type AgentRuntimeProvider,
   type AgentRuntimeSelection
 } from './runtime-selection-contracts'
 import {
@@ -731,9 +732,46 @@ export const runtimeModelSourceSchema = z.discriminatedUnion('kind', [
     .strict()
 ])
 
+/**
+ * Agent Runtime fields. The Application Center owns them and saves them with
+ * `agentRuntimeSettingsInputSchema`; in the full settings update they are optional
+ * and a missing field keeps the saved value, so the two writers never overwrite
+ * each other with stale drafts.
+ */
+const agentRuntimeSettingsFields = {
+  provider: runtimeProviderSchema,
+  opencodeBaseUrl: z.union([
+    z.literal(''),
+    z.string().url().max(2_048)
+  ]),
+  opencodeEmbedded: z.boolean(),
+  opencodeBinaryPath: runtimePathSchema,
+  opencodeConfigPath: runtimePathSchema,
+  continueBinaryPath: runtimePathSchema,
+  continueConfigPath: runtimePathSchema,
+  continueMode: continueModeSchema,
+  opencodeModelSource: runtimeModelSourceSchema,
+  continueModelSource: runtimeModelSourceSchema,
+  deepseekHarnessModelSource: runtimeModelSourceSchema,
+  /** Pi only runs GoodBuddy connections, so `platform` is rejected. */
+  piModelSource: runtimeModelSourceSchema.refine(
+    (source) => source.kind !== 'platform',
+    'Pi 只能使用 GoodBuddy 的模型连接'
+  )
+}
+
+export const agentRuntimeSettingsInputSchema = z
+  .object(agentRuntimeSettingsFields)
+  .partial()
+  .strict()
+
+export type AgentRuntimeSettingsInput = z.infer<
+  typeof agentRuntimeSettingsInputSchema
+>
+
 export const runtimeSettingsInputSchema = z
   .object({
-    provider: runtimeProviderSchema,
+    ...agentRuntimeSettingsInputSchema.shape,
     modelBaseUrl: modelConnectionUrlSchema,
     modelName: z
       .string()
@@ -744,16 +782,6 @@ export const runtimeSettingsInputSchema = z
     modelProtocol: modelProtocolSchema,
     modelAuthentication: modelAuthenticationSchema,
     imageGenerationQuality: imageGenerationQualitySchema,
-    opencodeBaseUrl: z.union([
-      z.literal(''),
-      z.string().url().max(2_048)
-    ]),
-    opencodeEmbedded: z.boolean(),
-    opencodeBinaryPath: runtimePathSchema,
-    opencodeConfigPath: runtimePathSchema,
-    continueBinaryPath: runtimePathSchema,
-    continueConfigPath: runtimePathSchema,
-    continueMode: continueModeSchema,
     subagentSmartRoutingEnabled: z.boolean().optional(),
     knowledgeEmbeddingEnabled: z.boolean(),
     knowledgeEmbeddingBaseUrl: z.string().url().max(2_048),
@@ -788,10 +816,6 @@ export const runtimeSettingsInputSchema = z
     defaultModelProfileId: modelProfileIdSchema.optional(),
     defaultImageModelProfileId: modelProfileIdSchema.nullable().optional(),
     roleSelectionModelProfileId: modelProfileIdSchema.nullable().optional(),
-    opencodeModelSource: runtimeModelSourceSchema.optional(),
-    continueModelSource: runtimeModelSourceSchema.optional(),
-    deepseekHarnessModelSource: runtimeModelSourceSchema
-      .default({ kind: 'platform' }),
   }).strict()
   .superRefine((settings, context) => {
     if (
@@ -853,7 +877,8 @@ export const runtimeSettingsInputSchema = z
       for (const [key, source] of [
         ['opencodeModelSource', settings.opencodeModelSource],
         ['continueModelSource', settings.continueModelSource],
-        ['deepseekHarnessModelSource', settings.deepseekHarnessModelSource]
+        ['deepseekHarnessModelSource', settings.deepseekHarnessModelSource],
+        ['piModelSource', settings.piModelSource]
       ] as const) {
         if (source?.kind === 'profile' && !ids.has(source.profileId)) {
           context.addIssue({
@@ -926,7 +951,7 @@ export const runtimeSettingsInputSchema = z
           code: 'custom',
           path: ['deepseekHarnessModelSource'],
           message:
-            'DeepSeek Harness 仅支持使用 API Key 的 OpenAI 兼容 Chat Completions 连接'
+            'DeepSeek Harness 仅支持使用 API Key 的 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 连接'
         })
       }
       const compressionSource = settings.contextCompression?.modelSource
@@ -1123,10 +1148,11 @@ export type ConfiguredRuntimeSettings = {
   opencodeModelSource: RuntimeModelSource
   continueModelSource: RuntimeModelSource
   deepseekHarnessModelSource?: RuntimeModelSource
+  piModelSource?: RuntimeModelSource
 }
 
 export type RuntimeSettings = {
-  provider: RuntimeSettingsInput['provider']
+  provider: z.infer<typeof runtimeProviderSchema>
   modelBaseUrl: string
   modelName: string
   modelProtocol: ModelProtocol
@@ -1139,7 +1165,7 @@ export type RuntimeSettings = {
   opencodeConfigPath: string
   continueBinaryPath: string
   continueConfigPath: string
-  continueMode: RuntimeSettingsInput['continueMode']
+  continueMode: z.infer<typeof continueModeSchema>
   subagentSmartRoutingEnabled: boolean
   knowledgeEmbeddingEnabled: boolean
   knowledgeEmbeddingBaseUrl: string
@@ -1173,6 +1199,8 @@ export type RuntimeSettings = {
   opencodeModelSource: RuntimeModelSource
   continueModelSource: RuntimeModelSource
   deepseekHarnessModelSource?: RuntimeModelSource
+  /** Which GoodBuddy connection Pi uses by default; unset follows the default connection. */
+  piModelSource?: RuntimeModelSource
   secureStorageAvailable: boolean
   /** Read-only resolution of the platform option against the saved settings. Never persisted. */
   readonly deepseekHarnessPlatformModel?: Readonly<
@@ -1433,6 +1461,8 @@ export type AgentEvent =
       compressionCount?: number
       summaryTokens?: number
       conversationState?: ConversationContextCompressionState
+      /** Set when a Runtime compacted with its own mechanism; absent means GoodBuddy did. */
+      nativeRuntime?: AgentRuntimeProvider
     }
   | {
       requestId: string
@@ -1917,7 +1947,7 @@ export type DesktopApi = {
     isMaximized: () => Promise<boolean>
     onMaximizedChanged: (listener: (maximized: boolean) => void) => () => void
     onPreviewEscape: (listener: () => void) => () => void
-    onBeforeQuit: (listener: (reason?: 'update') => Promise<void>) => () => void
+    onBeforeQuit: (listener: () => Promise<void>) => () => void
     clearLocalData: () => Promise<void>
     onNewConversation: (listener: () => void) => () => void
     onOpenSettings: (listener: (category?: 'model' | 'document-parsing') => void) => () => void
@@ -1985,6 +2015,8 @@ export type DesktopApi = {
   settings: {
     getRuntime: () => Promise<RuntimeSettings>
     updateRuntime: (input: RuntimeSettingsInput) => Promise<RuntimeSettings>
+    /** Agent Runtime fields only (Application Center). */
+    updateAgentRuntimes: (input: AgentRuntimeSettingsInput) => Promise<RuntimeSettings>
     selectWorkspace: () => Promise<string | undefined>
     detectAgentRuntimes: () => Promise<AgentRuntimeDetection>
     selectRuntimeFile: (
@@ -2440,10 +2472,6 @@ export type DesktopApi = {
       enabled: boolean
     ) => Promise<CapabilitySnapshot>
     testWebSearch?: () => Promise<WebSearchTestResult>
-    setComputerCapabilityEnabled?: (
-      capabilityId: ComputerCapabilityId,
-      enabled: boolean
-    ) => Promise<CapabilitySnapshot>
     setComputerCapabilityBrowserProfile?: (
       capabilityId: ComputerCapabilityId,
       browserProfileId: string | null

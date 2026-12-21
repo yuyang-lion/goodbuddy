@@ -50,11 +50,6 @@ export const settings = {
       navigationDescription: '附件与知识库工作流、限制和解析测试',
       description: '配置聊天附件和知识库的解析工作流、页数限制与超时'
     },
-    runtime: {
-      label: 'Agent Runtime',
-      navigationDescription: '配置 Agent Runtime、默认工作区与原生能力',
-      description: '配置 Agent Runtime、模型来源与原生能力'
-    },
     toolEnvironment: {
       label: '工具执行环境',
       navigationDescription: 'Node.js、Python 与 pip',
@@ -329,7 +324,7 @@ export const settings = {
       recommendation:
         '推荐直接跟随 GoodBuddy 模型。只有需要复用 OpenCode 原生模型、插件或 MCP 配置时，才切换到 Runtime 自有配置。',
       advancedDescription:
-        '普通使用无需修改。这里可以切换模型来源、复用 Runtime 自有配置，或覆盖内置程序与服务。',
+        '普通使用无需修改。这里可以指定自有配置文件，或覆盖内置程序与服务。',
       followDescription:
         '自动生成安全的运行期配置，无需维护 Runtime 配置文件。',
       ownDescription: '适合需要原生模型、插件或 MCP 配置的专业用户。',
@@ -348,7 +343,7 @@ export const settings = {
       recommendation:
         '推荐直接跟随 GoodBuddy 模型。只有需要复用 Continue 原生模型、规则或 MCP 配置时，才切换到 Runtime 自有配置。',
       advancedDescription:
-        '普通使用无需修改。这里可以切换模型来源、复用 Runtime 自有配置，或覆盖内置程序。',
+        '普通使用无需修改。这里可以指定自有配置文件，或覆盖内置程序。',
       followDescription:
         '自动生成安全的临时运行期配置，任务结束后立即删除。',
       ownDescription: '适合需要原生模型、规则或 MCP 配置的专业用户。',
@@ -358,10 +353,30 @@ export const settings = {
       missingConfigWarning:
         '未指定配置文件时 Continue 将保持不可用，不会匿名加载远程默认模型。'
     },
+    model: {
+      title: '直连模型',
+      description: 'GoodBuddy 直接调用模型连接',
+      runtime: 'GoodBuddy 直连',
+      recommendation:
+        '直连模型没有独立的 Runtime 程序。模型和凭据在“设置 → 模型连接”中管理，上下文压缩在“设置 → 上下文控制”中管理。'
+    },
+    pi: {
+      title: 'Pi',
+      description: '本机编码 Agent · 使用 GoodBuddy 模型连接',
+      recommendation:
+        'Pi 只使用 GoodBuddy 的模型连接，不读取你自己的 ~/.pi 配置。默认跟随推荐连接，需要时可以固定一个连接。',
+      connectionDescription:
+        '支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 连接。',
+      terminalNote:
+        '“在终端中打开”需要本地工具环境中的标准 Node.js 22.19 或更高版本，可在“设置 → 工具执行环境”中查看。',
+      unsupportedNote:
+        'Pi 不提供待办清单、子代理和结构化提问，也不支持远程 Host 上的项目。'
+    },
+    manageModelConnections: '管理模型连接',
     deepseekHarness: {
       selectorLabel: 'DeepSeek Harness（预览）',
       title: 'DeepSeek Harness',
-      previewDescription: '开发者预览 · OpenAI 兼容',
+      previewDescription: '开发者预览 · OpenAI / Anthropic 协议',
       description:
         '由 GoodBuddy 内部维护固定 Host 与控制协议，复用锁定的 Harness 底层库；可调用已启用工具及 DSH 插件能力，并保留取消和工作区边界。',
       platformSource: '管理员环境优先，回退 GoodBuddy 兼容连接',
@@ -377,10 +392,11 @@ export const settings = {
         '草稿兼容候选（未保存）：{{name}} · {{model}}。保存后按管理员环境重新解析来源。',
       platformDraftNoFallback:
         '未保存草稿中没有兼容回退连接。',
-      connection: 'OpenAI 兼容模型连接',
-      connectionPlaceholder: '自动选择兼容模型连接',
-      connectionDescription:
-        '“管理员环境优先”先使用部署环境中完整的模型地址、模型名称和 API Key，否则使用 GoodBuddy 默认兼容连接，再回退首个兼容连接。“跟随全局默认模型”跳过管理员预置；指定连接则保持固定。连接必须使用 OpenAI Chat Completions 和 API Key。此选项不加载 Harness 用户 profile 或配置文件。',
+      followDescription: '使用下方选择的 GoodBuddy 模型连接，不读取管理员预置。',
+      ownDescription:
+        '先使用部署环境中完整的模型地址、模型名称和 API Key；未完整预置时回退 GoodBuddy 默认兼容连接，再回退首个兼容连接。',
+      connectionNote:
+        '连接需使用 API Key，协议可以是 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages；不加载 Harness 用户 profile 或配置文件。',
       advancedDescription:
         '该 Runtime 始终使用 GoodBuddy 内置并固定版本的 Host，不加载用户 profile 或自定义 Host；已启用的市场插件由 GoodBuddy 托管并随 Host 启动。',
       marketplace: {
@@ -1005,7 +1021,7 @@ export const settings = {
   contextControl: {
     enabled: '自动压缩较早的对话',
     enabledDescription:
-      '仅对直连文本模型生效。达到阈值后生成摘要，原始聊天记录不会被删除。',
+      '直连文本模型达到阈值后由 GoodBuddy 生成摘要；OpenCode 和 Pi 在同一阈值用自带压缩。原始聊天记录不会被删除。',
     usageNotice: '生成摘要会产生额外的模型用量。',
     triggerTokens: '压缩触发阈值',
     triggerTokensDescription:

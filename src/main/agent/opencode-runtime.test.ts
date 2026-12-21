@@ -64,7 +64,7 @@ describe("OpenCodeCompactionTracker", () => {
     ]);
     const completed = tracker.update(message("compact", "compaction", { input: 1_100, read: 0, write: 50 }, 3));
     expect(completed).toEqual([
-      expect.objectContaining({ state: "completed", estimatedBeforeTokens: 1_010 }),
+      expect.objectContaining({ state: "completed", estimatedBeforeTokens: 1_010, summaryTokens: 10 }),
     ]);
     expect(completed[0]).not.toHaveProperty("estimatedAfterTokens");
     // Repeated updates of a finished compaction are ignored.
@@ -1039,13 +1039,19 @@ describe("OpenCodeRuntime embedded launcher", () => {
   });
 
   it.each([
-    [{ contextWindowTokens: 200_000, maximumOutputTokens: 16_000 }, { context: 200_000, output: 16_000 }],
-    [{ contextWindowTokens: 64_000 }, { context: 64_000, output: 16_000 }],
-    [{ contextWindowTokens: 400_000 }, { context: 400_000, output: 32_000 }],
-  ])("passes the context window %j to OpenCode so it can compact automatically", async (window, limit) => {
+    [{ contextWindowTokens: 200_000, maximumOutputTokens: 16_000 }, undefined, { context: 200_000, input: 184_000, output: 16_000 }],
+    [{ contextWindowTokens: 64_000 }, undefined, { context: 64_000, input: 48_000, output: 16_000 }],
+    [{ contextWindowTokens: 400_000 }, undefined, { context: 400_000, input: 368_000, output: 32_000 }],
+    // GoodBuddy's compression threshold becomes OpenCode's trigger.
+    [{ contextWindowTokens: 1_000_000 }, 200_000, { context: 1_000_000, input: 200_000, output: 32_000 }],
+    [{}, 200_000, { context: 232_000, input: 200_000, output: 32_000 }],
+    // A threshold above the window is capped below it.
+    [{ contextWindowTokens: 128_000 }, 200_000, { context: 128_000, input: 116_000, output: 32_000 }],
+  ])("passes the context window %j with trigger %s to OpenCode so it can compact automatically", async (window, trigger, limit) => {
     const { deps, spawnMock } = dependencies(fakeChild());
     const runtime = new OpenCodeRuntime(
       options({
+        ...(trigger === undefined ? {} : { compactionTriggerTokens: trigger }),
         modelProfile: {
           id: "00000000-0000-4000-8000-000000000012",
           name: "Window",
@@ -1061,9 +1067,13 @@ describe("OpenCodeRuntime embedded launcher", () => {
     await runtime.testConnection();
     const config = JSON.parse(
       (spawnMock.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv }).env?.OPENCODE_CONFIG_CONTENT ?? "{}",
-    ) as { provider: Record<string, { models: Record<string, { limit?: unknown }> }> };
+    ) as {
+      provider: Record<string, { models: Record<string, { limit?: unknown }> }>;
+      compaction?: unknown;
+    };
     const model = Object.values(config.provider)[0]!.models["window-model"]!;
     expect(model.limit).toEqual(limit);
+    expect(config.compaction).toEqual({ reserved: 0 });
     await runtime.dispose();
   });
 
@@ -5816,6 +5826,8 @@ describe("OpenCodeRuntime native customization", () => {
         detail: "OpenCode 已完成原生上下文压缩",
         // Compaction prompt = input + cache read + cache write.
         contextTokensBefore: 134,
+        // Its output is the summary.
+        summaryTokens: 20,
       },
       usageEvents: [
         {
@@ -5922,6 +5934,52 @@ describe("OpenCodeRuntime native customization", () => {
 });
 
 describe("OpenCodeRuntime model usage", () => {
+  it("does not stream OpenCode's compaction summary into the reply", async () => {
+    const message = (id: string, mode: string) => ({
+      id,
+      sessionID: "session-1",
+      role: "assistant",
+      time: { created: 1 },
+      parentID: "message-user-1",
+      modelID: "model",
+      providerID: "openai",
+      mode,
+      agent: mode,
+      ...(mode === "compaction" ? { summary: true } : {}),
+      path: { cwd: process.cwd(), root: process.cwd() },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    const delta = (id: string, messageID: string, field: string, text: string) => ({
+      id,
+      type: "message.part.delta",
+      properties: { sessionID: "session-1", messageID, partID: `${messageID}-${field}`, field, delta: text },
+    });
+    const updated = (id: string, info: ReturnType<typeof message>) => ({
+      id,
+      type: "message.updated",
+      properties: { sessionID: "session-1", info },
+    });
+    const { client } = runClient([
+      updated("reply-created", message("reply-1", "build")),
+      delta("reply-text", "reply-1", "text", "Before. "),
+      updated("compaction-created", message("compaction-1", "compaction")),
+      delta("summary-reasoning", "compaction-1", "reasoning", "summarizing"),
+      delta("summary-text", "compaction-1", "text", "## Goal\nSummary of history"),
+      updated("continued-created", message("reply-2", "build")),
+      delta("continued-text", "reply-2", "text", "After."),
+      { id: "idle", type: "session.idle", properties: { sessionID: "session-1" } },
+    ]);
+    const runtime = embeddedRuntime(client);
+
+    const events = await collectRun(runtime);
+
+    expect(events.flatMap((event) => event.type === "text" ? [event.delta] : []).join(""))
+      .toBe("Before. After.");
+    expect(events.some((event) => event.type === "reasoning")).toBe(false);
+    await runtime.dispose();
+  });
+
   it("emits one provider-reported usage event for each terminal assistant message", async () => {
     const assistantMessage = {
       id: "message-assistant-1",

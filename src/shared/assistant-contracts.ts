@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { runtimeChecklistSchema } from './runtime-checklist'
 import { externalKnowledgeLocatorSchema } from './external-knowledge-contracts'
 import {
+  agentRuntimeProviderSchema,
   runtimeSelectionLayerSchema,
   type AgentRuntimeSelection
 } from './runtime-selection-contracts'
@@ -410,6 +411,15 @@ export const conversationMessageBlockSchema = z.discriminatedUnion('type', [
       type: z.literal('question'),
       questionId: z.string().min(1)
     })
+    .strict(),
+  // Where in the reply a context compression of this scope happened; the
+  // divider itself is the message's marker of the same scope.
+  z
+    .object({
+      id: assistantIdSchema,
+      type: z.literal('compression'),
+      scope: z.enum(['conversation', 'agent-run'])
+    })
     .strict()
 ])
 
@@ -481,7 +491,11 @@ export const conversationContextCompressionMarkerSchema = z
     scope: z.enum(['conversation', 'agent-run']).optional(),
     estimatedBeforeTokens: z.number().int().nonnegative(),
     estimatedAfterTokens: z.number().int().nonnegative().optional(),
-    compressionCount: z.number().int().positive().optional()
+    compressionCount: z.number().int().positive().optional(),
+    /** Summary size while the full size after native compaction is not known yet. */
+    summaryTokens: z.number().int().nonnegative().optional(),
+    /** Set when a Runtime compacted with its own mechanism; absent means GoodBuddy did. */
+    nativeRuntime: agentRuntimeProviderSchema.optional()
   })
   .strict()
 

@@ -39,7 +39,6 @@ import {
   CheckCircle2,
   ChevronUp,
   CircleAlert,
-  Download,
   Grid2X2,
   HeartPulse,
   History,
@@ -74,7 +73,6 @@ import {
   type SetStateAction,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import type {
   AgentEvent,
@@ -86,10 +84,6 @@ import type {
   ContextFileSelectionProgress,
   ConversationQueueDispatch,
   ConversationQueueUserInput,
-  KnowledgeSearchReference,
-  KnowledgeSnapshot,
-  RuntimeCustomizationSettings,
-  RuntimeNativeSnapshot,
   RuntimeControl,
   RuntimeSettings,
 } from "../../shared/contracts";
@@ -98,6 +92,7 @@ import {
   compactRuntimeSelectionLayer,
   resolveRuntimeChoice,
   runtimeSelectionLayerSchema,
+  type AgentRuntimeProvider,
   type ResolvedRuntimeChoice,
   type RuntimeSelectionLayer,
 } from "../../shared/runtime-selection-contracts";
@@ -111,11 +106,6 @@ import type {
   AssistantArtifact,
   AssistantMemory,
   AssistantSchedule,
-  AssistantHeartbeatConfig,
-  AssistantHeartbeatEntry,
-  AssistantHeartbeatRun,
-  HeartbeatCreateInput,
-  HeartbeatUpdateInput,
   AssistantExpert,
   AssistantTask,
   TokenUsageSummary,
@@ -123,7 +113,6 @@ import type {
   ConversationAttachment,
   ProjectCreateInput,
   ProjectChannel,
-  WorkspaceChanges,
 } from "../../shared/assistant-contracts";
 import {
   assistantIdSchema,
@@ -135,10 +124,7 @@ import {
   conversationSubagentActivitySchema,
   projectChannelLabels,
 } from "../../shared/assistant-contracts";
-import type {
-  ImageViewerItem,
-  Message,
-} from "./ChatTimeline";
+import type { Message } from "./ChatTimeline";
 import type { ChatScrollSnapshot } from "./ChatHistoryPane";
 import { usePaneOrder } from "./pane-order";
 import { getConversationDisplayTitle, isUnusedConversation, type Conversation } from "./chat-conversation";
@@ -171,11 +157,17 @@ import {
   type ExternalReferenceSources,
 } from "./external-references";
 import { dispatchPersonaReply } from "./persona-reply";
-import type { ComposerMenuOption, RuntimeActionChoice } from "./ComposerMenuSelect";
-import { formatAttachmentSize, resizeComposerTextarea } from "./composer-textarea";
+import type { ComposerMenuOption } from "./ComposerMenuSelect";
+import { formatAttachmentSize } from "./composer-textarea";
 import type { ComposerInputElement } from './composer-input-dom';
 import { Composer } from "./Composer";
 import { useComposerActions } from "./use-composer-actions";
+import { useVoiceInput } from "./use-voice-input";
+import { useHeartbeatCenter } from "./use-heartbeat-center";
+import { useWorkspaceChanges } from "./use-workspace-changes";
+import { useKnowledgeData } from "./use-knowledge-data";
+import { useConversationMediaDialogs } from "./use-conversation-media-dialogs";
+import { useRuntimeContextCompaction, useRuntimeNativeControls } from "./use-runtime-native-controls";
 import { useKnowledgeWorkspaceActions } from "./use-knowledge-workspace-actions";
 import { createTaskStore } from "./task-store";
 import {
@@ -205,7 +197,6 @@ import { stripLegacyConversationModes } from "./legacy-conversation-import";
 import { startConversationRefresh } from "./conversation-refresh";
 import {
   handleAgentEvent as applyAgentEvent,
-  applyManualCompaction,
   type ActiveRun,
   type AgentEventDependencies,
 } from "./agent-event-handler";
@@ -216,10 +207,6 @@ import {
 } from "./activity-store";
 import { useActivityPanel } from "./activity-selectors";
 import { useActivityHistorySync } from "./activity-sync";
-import {
-  KnowledgeCitationDialog,
-  type KnowledgeCitationContextView,
-} from "./KnowledgeCitationDialog";
 import {
   EmptyState,
   PageShell,
@@ -262,13 +249,6 @@ import {
   saveInterfaceLayout,
   type InterfaceLayout,
 } from "./interface-layout";
-import {
-  describeSpeechRecognitionError,
-  getSpeechRecognitionConstructor,
-  prepareSpeechRecognition,
-  startPcmRecording,
-  type PcmRecording,
-} from "./speech-recognition";
 import type {
   AppNotificationInput,
   AppNotificationTone,
@@ -276,7 +256,6 @@ import type {
 import type { ReleaseNotesSnapshot } from "../../shared/release-notes-contracts";
 import type { RemoteProjectRecoveryState } from "../../shared/remote-project-recovery-contracts";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
-import { transcribeSpeechWithProgress, speechTranscriptionStore } from "./speech-transcription-store";
 import { SpeechTranscriptionPreview } from "./SpeechTranscriptionPreview";
 import { scheduleIdleRoutePreload } from "./idle-route-preload";
 import { createPreloadableComponent } from "./preloadable-component";
@@ -287,9 +266,8 @@ import {
   type KeepAliveCacheEntry,
 } from "./keep-alive-cache";
 import type { ReportWorkspaceUnsavedChanges } from "./workspace-unsaved-changes";
-import { persistForDesktopQuit } from "./desktop-update-restart-guard";
 import { KeepAliveRoute } from "./KeepAliveRoute";
-import { activateModalFocus, trapTabFocus } from "./dialog-focus";
+import { trapTabFocus } from "./dialog-focus";
 import { FloatingPortal } from "./FloatingPortal";
 import {
   displayErrorMessage,
@@ -965,23 +943,6 @@ function runtimeChoiceLabel(
   return runtimeModelLabel(resolved.provider, resolved.model, settings, t);
 }
 
-const imageDataUrlPattern = /^data:image\/(png|jpeg|webp);base64,/u;
-
-function getImageDownloadName(
-  title: string,
-  src: string,
-  fallbackTitle: string,
-): string {
-  const extension = imageDataUrlPattern.exec(src)?.[1] ?? "png";
-  const normalizedExtension = extension === "jpeg" ? "jpg" : extension;
-  const safeTitle =
-    title
-      .replace(/\.(?:jpe?g|png|webp)$/iu, "")
-      .replace(/[\\/:*?"<>|]/gu, "_")
-      .trim() || fallbackTitle;
-  return `${safeTitle}.${normalizedExtension}`;
-}
-
 function formatAttachmentList(
   attachments: ConversationAttachment[] | undefined,
   t: TFunction<"app">,
@@ -1153,10 +1114,6 @@ function App(): React.JSX.Element {
   const setAssistantArtifacts = taskStore.setArtifacts;
   const [tokenUsage, setTokenUsage] =
     useState<TokenUsageSummary>(emptyTokenUsage);
-  const [workspaceChanges, setWorkspaceChanges] = useState<{
-    projectId: string;
-    changes: WorkspaceChanges;
-  }>();
   const [assistantMemories, setAssistantMemories] = useState<AssistantMemory[]>(
     [],
   );
@@ -1177,20 +1134,6 @@ function App(): React.JSX.Element {
   const [customTaskDialog, setCustomTaskDialog] = useState<{
     defaultDestination: CustomTaskDestination;
   }>();
-  const [assistantHeartbeats, setAssistantHeartbeats] = useState<
-    AssistantHeartbeatConfig[]
-  >([]);
-  const [heartbeatEntries, setHeartbeatEntries] = useState<
-    AssistantHeartbeatEntry[]
-  >([]);
-  const [heartbeatRuns, setHeartbeatRuns] = useState<AssistantHeartbeatRun[]>(
-    [],
-  );
-  const [heartbeatMemories, setHeartbeatMemories] = useState<AssistantMemory[]>(
-    [],
-  );
-  const [heartbeatLoading, setHeartbeatLoading] = useState(true);
-  const [heartbeatLoadError, setHeartbeatLoadError] = useState<string>();
   const [supervisionGraphNavigation, setSupervisionGraphNavigation] = useState<
     import('./SupervisorWorkspace').SupervisionGraphNavigation
   >();
@@ -1201,7 +1144,6 @@ function App(): React.JSX.Element {
   // "all": the sidebar lists every project's conversations (remembered).
   const [allProjectsView, setAllProjectsView] = useAllProjectsView();
   const activeProjectIdRef = useRef(activeProjectId);
-  const workspaceChangesRequestRef = useRef(0);
   const runtimeStatusRequestRef = useRef(0);
   const runtimeSwitchGenerationRef = useRef(0);
   const runtimeSetupPromptedRef = useRef(false);
@@ -1213,7 +1155,6 @@ function App(): React.JSX.Element {
     | undefined
   >(undefined);
   const viewRef = useRef<WorkspaceView>("chat");
-  const heartbeatLoadRequestRef = useRef(0);
   // Drafts live outside App state: typing re-renders only the composer input.
   const [composerDrafts] = useState(createComposerDraftStore);
   const setConversationInput = useCallback(
@@ -1230,39 +1171,12 @@ function App(): React.JSX.Element {
     (update: SetStateAction<string>): void => setConversationInput(activeId, update),
     [activeId, setConversationInput],
   );
-  const [voiceListening, setVoiceListening] = useState(false);
-  const [voiceRecording, setVoiceRecording] = useState(false);
-  const voiceRecordingRef = useRef<PcmRecording | undefined>(undefined);
-  const voiceRequestIdRef = useRef<string | undefined>(undefined);
-  const voiceStartingRef = useRef(false);
-  const voiceDisposedRef = useRef(false);
   const startupUpdateCheckStartedRef = useRef(false);
   const startupReleaseNotesStartedRef = useRef(false);
   const [releaseNotes, setReleaseNotes] = useState<ReleaseNotesSnapshot>();
   const [runtime, setRuntime] = useState<AgentRuntimeStatus>();
   const [runtimeStatusKey, setRuntimeStatusKey] = useState("");
   const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettings>();
-  const [runtimeCustomization, setRuntimeCustomization] =
-    useState<RuntimeCustomizationSettings>();
-  const [runtimeNativeSnapshot, setRuntimeNativeSnapshot] =
-    useState<RuntimeNativeSnapshot>();
-  const runtimeNativeCacheRef = useRef(
-    new Map<
-      string,
-      {
-        customization: RuntimeCustomizationSettings;
-        snapshot: RuntimeNativeSnapshot;
-      }
-    >(),
-  );
-  const runtimeNativeRetryScopesRef = useRef(new Set<string>());
-  const [runtimeNativeRetry, setRuntimeNativeRetry] = useState(0);
-  const [selectedRuntimeAgent, setSelectedRuntimeAgent] = useState("");
-  const [selectedRuntimeCommand, setSelectedRuntimeCommand] = useState("");
-  const [selectedContinuePreset, setSelectedContinuePreset] = useState("");
-  const [runtimeContextCompacting, setRuntimeContextCompacting] =
-    useState(false);
-  const runtimeCustomizationRequestRef = useRef(0);
   const runtimeMenuButtonRef = useRef<HTMLButtonElement>(null);
   const [runtimeSwitching, setRuntimeSwitching] = useState(false);
   const [appearanceTheme, setAppearanceTheme] =
@@ -1369,6 +1283,25 @@ function App(): React.JSX.Element {
     Record<string, Record<string, BrowserLiveState>>
   >({});
   const [view, setViewState] = useState<WorkspaceView>("chat");
+  const heartbeatCenter = useHeartbeatCenter({
+    enabled: projects.length > 0,
+    visible: view === "heartbeat",
+  });
+  const pendingHeartbeatSuggestionCount = heartbeatCenter.pendingSuggestionCount;
+  const {
+    knowledgeSnapshot,
+    setKnowledgeSnapshot,
+    externalInstances,
+    knowledgeLoading,
+    knowledgeLoadError,
+    knowledgeOperationCount,
+    knowledgeOperationCountRef,
+    refreshKnowledge,
+    refreshSelectedKnowledge,
+    retryKnowledgeLoad,
+    deleteKnowledgeLibrary,
+    runKnowledgeSourceAction,
+  } = useKnowledgeData({ knowledgeViewOpen: view === "knowledge", setConversations });
   // In the workbench layout the conversation column belongs to the chat page:
   // other pages bring their own object list (notes, libraries, ...). The column
   // stays mounted and the preference is kept for the return to chat.
@@ -1398,6 +1331,8 @@ function App(): React.JSX.Element {
     useState<SettingsCategoryId>();
   const [applicationCenterChannel, setApplicationCenterChannel] =
     useState<ProjectChannel>();
+  const [applicationCenterRuntime, setApplicationCenterRuntime] = useState<AgentRuntimeProvider>();
+  const [applicationCenterSettings, setApplicationCenterSettings] = useState(false);
   const settingsEntryFocusRef = useRef<HTMLElement | undefined>(undefined);
   const settingsExitFocusRef = useRef<HTMLElement | undefined>(undefined);
   const settingsLeaveRequesterRef = useRef<SettingsLeaveRequester | undefined>(
@@ -1494,7 +1429,7 @@ function App(): React.JSX.Element {
         target?.focus();
       });
     }
-  }, [getPinnedWorkspaceViews, taskStore]);
+  }, [getPinnedWorkspaceViews, knowledgeOperationCountRef, taskStore]);
   const requestWorkspaceLeave = useCallback((next: WorkspaceView, leave: () => void): void => {
     const leaveNotes = (): void => {
       if (viewRef.current === "magic-notes" && next !== "magic-notes" && notesLeaveRequesterRef.current) {
@@ -1700,6 +1635,29 @@ function App(): React.JSX.Element {
   const [branchingConversationId, setBranchingConversationId] = useState("");
   const [renamingConversationId, setRenamingConversationId] = useState("");
   const [notifications, notify] = useReducer(appNotificationReducer, []);
+  const { voiceListening, voiceRecording, toggleVoiceInput } = useVoiceInput({
+    activeId,
+    notify,
+    setInput,
+    setConversationInput,
+  });
+  const {
+    openImageViewer,
+    showImage,
+    downloadImage,
+    openCitationContext,
+    openCitationSource,
+    dialogs: mediaDialogs,
+  } = useConversationMediaDialogs(notify);
+  const {
+    activeWorkspaceChanges,
+    loadWorkspaceChanges,
+    refreshWorkspaceChanges,
+    listWorkspaceDirectory,
+    loadWorkspaceFile,
+    loadWorkspaceDiff,
+    openWorkspaceEntry,
+  } = useWorkspaceChanges({ activeProjectId, activeProjectIdRef, notify });
   const handleWindowControlError = useCallback(
     (message: string): void => {
       notify({ tone: "error", message });
@@ -1773,22 +1731,6 @@ function App(): React.JSX.Element {
     attachmentOperationsRef.current = Math.max(0, attachmentOperationsRef.current + (busy ? 1 : -1));
     setAttachmentOperations(attachmentOperationsRef.current);
   }, []);
-  const [imageViewerItem, setImageViewerItem] = useState<ImageViewerItem>();
-  const [citationDialog, setCitationDialog] = useState<{
-    reference: KnowledgeSearchReference;
-    context?: KnowledgeCitationContextView;
-    loading: boolean;
-    error?: string;
-  }>();
-  const imageViewerTriggerRef = useRef<HTMLElement | undefined>(undefined);
-  const imageViewerDialogRef = useRef<HTMLElement>(null);
-  const imageViewerCloseRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!imageViewerItem) {
-      return;
-    }
-    return activateModalFocus(() => imageViewerCloseRef.current);
-  }, [imageViewerItem]);
   useEffect(
     () =>
       window.goodbuddy.context.onFileSelectionProgress((progress) => {
@@ -1798,25 +1740,6 @@ function App(): React.JSX.Element {
       }),
     [],
   );
-  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState<KnowledgeSnapshot>(
-    {
-      libraries: [],
-      sources: [],
-      documents: [],
-      graphNodes: [],
-      graphRelations: [],
-      evidence: [],
-      tasks: [],
-    },
-  );
-  const [externalInstances, setExternalInstances] = useState<import('../../shared/external-knowledge-contracts').ExternalKnowledgeInstanceSummary[]>([]);
-  const [knowledgeLoading, setKnowledgeLoading] = useState(true);
-  const [knowledgeLoadError, setKnowledgeLoadError] = useState<string>();
-  const [knowledgeOperationCount, setKnowledgeOperationCount] = useState(0);
-  const knowledgeOperationCountRef = useRef(knowledgeOperationCount);
-  const knowledgeLoadRequestRef = useRef(0);
-  const citationRequestRef = useRef(0);
-  const failedKnowledgeLibraryIdRef = useRef<string | undefined>(undefined);
   const [legacyActivityHistory] = useState(loadLegacyActivityHistory);
   const [activityStore] = useState(() => createActivityStore(legacyActivityHistory.records));
   const activityPanel = useActivityPanel(activityStore);
@@ -2299,20 +2222,6 @@ function App(): React.JSX.Element {
   }, [resolvedAppearanceTheme]);
 
   useEffect(() => {
-    voiceDisposedRef.current = false;
-    return () => {
-      voiceDisposedRef.current = true;
-      voiceRecordingRef.current?.cancel();
-      const requestId = voiceRequestIdRef.current;
-      if (requestId) {
-        speechTranscriptionStore.clear(requestId);
-        voiceRequestIdRef.current = undefined;
-        void window.goodbuddy.speech?.cancel(requestId);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
     if (appearanceTheme !== "system") {
       return;
     }
@@ -2484,18 +2393,29 @@ function App(): React.JSX.Element {
           t,
         )
       : undefined;
-
-  // Conversation refreshes replace the conversation object, so the runtime
-  // selection identity changes without the selection itself changing. Keying
-  // this effect on the resolved scope keeps the runtime controls mounted
-  // instead of clearing and refetching the snapshot on every refresh.
-  const runtimeNativeScopeKey = [
-    activeConversation?.remote ? "remote" : "local",
-    activeProjectUsesManagedSsh ? "managed-ssh" : "direct",
-    activeProjectId ?? "",
-    activeRuntimeSelectionKey,
-  ].join("\u0000");
-  const runtimeNativeScopeKeyRef = useRef<string | undefined>(undefined);
+  const {
+    runtimeNativeSnapshot,
+    runtimeAgentOptions,
+    runtimePresetOptions,
+    runtimeActionOptions,
+    selectedRuntimeAgent,
+    setSelectedRuntimeAgent,
+    selectedRuntimeCommand,
+    setSelectedRuntimeCommand,
+    selectedContinuePreset,
+    setSelectedContinuePreset,
+    selectRuntimeAction,
+  } = useRuntimeNativeControls({
+    activeId,
+    projectId: activeProjectId,
+    remote: Boolean(activeConversation?.remote),
+    managedSsh: activeProjectUsesManagedSsh,
+    selection: activeRuntimeSelection,
+    selectionKey: activeRuntimeSelectionKey,
+    selectionRef: activeRuntimeSelectionRef,
+    setInput,
+    inputRef,
+  });
 
   useEffect(() => {
     runtimeSwitchGenerationRef.current += 1;
@@ -2506,254 +2426,6 @@ function App(): React.JSX.Element {
       }
     });
   }, [activeId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (!cancelled) {
-        setSelectedRuntimeAgent("");
-        setSelectedRuntimeCommand("");
-        setSelectedContinuePreset("");
-      }
-    });
-    return () => { cancelled = true; };
-  }, [activeId, runtimeNativeScopeKey]);
-
-  useEffect(() => {
-    if (runtimeNativeScopeKeyRef.current === runtimeNativeScopeKey) {
-      return;
-    }
-    if (
-      runtimeNativeScopeKeyRef.current !== undefined &&
-      runtimeNativeScopeKeyRef.current !== runtimeNativeScopeKey
-    ) {
-      runtimeNativeRetryScopesRef.current.delete(runtimeNativeScopeKey);
-    }
-    runtimeNativeScopeKeyRef.current = runtimeNativeScopeKey;
-    const selection = activeRuntimeSelectionRef.current;
-    const cached = runtimeNativeCacheRef.current.get(runtimeNativeScopeKey);
-    const requestId = runtimeCustomizationRequestRef.current + 1;
-    runtimeCustomizationRequestRef.current = requestId;
-    queueMicrotask(() => {
-      if (runtimeCustomizationRequestRef.current !== requestId) {
-        return;
-      }
-      setRuntimeNativeSnapshot(cached?.snapshot);
-      setRuntimeCustomization(cached?.customization);
-    });
-    if (
-      !selection ||
-      activeConversation?.remote ||
-      activeProjectUsesManagedSsh ||
-      (selection.provider !== "opencode" && selection.provider !== "continue")
-    ) {
-      return;
-    }
-    const provider = selection.provider;
-    void Promise.all([
-      window.goodbuddy.runtimeCustomization.getSettings(),
-      window.goodbuddy.runtimeCustomization.getNativeSnapshot({
-        provider,
-        ...("profileId" in selection && selection.profileId
-          ? { profileId: selection.profileId }
-          : {}),
-        ...(activeProjectId ? { projectId: activeProjectId } : {}),
-      }),
-    ])
-      .then(([customization, snapshot]) => {
-        if (runtimeCustomizationRequestRef.current !== requestId) {
-          return;
-        }
-        if (
-          snapshot.inventoryStatus === "unavailable" ||
-          snapshot.inventoryStatus === "partial"
-        ) {
-          // Keep a healthy cached inventory; otherwise retain usable partial data.
-          runtimeNativeCacheRef.current.set(
-            runtimeNativeScopeKey,
-            cached?.snapshot.available ? cached : { customization, snapshot },
-          );
-          throw new Error(snapshot.detail);
-        }
-        setRuntimeCustomization(customization);
-        setRuntimeNativeSnapshot(snapshot);
-        runtimeNativeCacheRef.current.set(runtimeNativeScopeKey, {
-          customization,
-          snapshot,
-        });
-        runtimeNativeRetryScopesRef.current.delete(runtimeNativeScopeKey);
-      })
-      .catch(() => {
-        if (runtimeCustomizationRequestRef.current === requestId) {
-          const retained = runtimeNativeCacheRef.current.get(runtimeNativeScopeKey);
-          setRuntimeCustomization(retained?.customization);
-          setRuntimeNativeSnapshot(retained?.snapshot);
-          runtimeNativeScopeKeyRef.current = undefined;
-          if (!runtimeNativeRetryScopesRef.current.has(runtimeNativeScopeKey)) {
-            runtimeNativeRetryScopesRef.current.add(runtimeNativeScopeKey);
-            setRuntimeNativeRetry((value) => value + 1);
-          }
-        }
-      });
-  }, [
-    activeConversation?.remote,
-    activeProjectUsesManagedSsh,
-    activeProjectId,
-    runtimeNativeRetry,
-    runtimeNativeScopeKey,
-  ]);
-
-  const runtimeAgentOptions = useMemo<ComposerMenuOption<string>[]>(() => {
-    if (
-      activeRuntimeSelection?.provider !== "opencode" ||
-      !runtimeNativeSnapshot
-    ) {
-      return [];
-    }
-    const configuredDefault = runtimeCustomization?.opencode.defaultAgent;
-    return [
-      {
-        value: "",
-        label: configuredDefault
-          ? t("composer.runtimeControls.configuredAgent", {
-              name: configuredDefault,
-            })
-          : t("composer.runtimeControls.runtimeDefaultAgent"),
-        description: t(
-          "composer.runtimeControls.runtimeDefaultAgentDescription",
-        ),
-      },
-      ...runtimeNativeSnapshot.agents
-        .filter(
-          (agent) =>
-            !agent.hidden && (agent.mode === "primary" || agent.mode === "all"),
-        )
-        .map((agent) => ({
-          value: agent.id,
-          label: agent.name,
-          description:
-            agent.description ?? t("composer.runtimeControls.agentDescription"),
-        })),
-    ];
-  }, [
-    activeRuntimeSelection?.provider,
-    runtimeCustomization?.opencode.defaultAgent,
-    runtimeNativeSnapshot,
-    t,
-  ]);
-
-  const runtimePresetOptions = useMemo<ComposerMenuOption<string>[]>(() => {
-    if (
-      activeRuntimeSelection?.provider !== "continue" ||
-      !runtimeCustomization
-    ) {
-      return [];
-    }
-    return [
-      {
-        value: "",
-        label: t("composer.runtimeControls.noPreset"),
-        description: t("composer.runtimeControls.noPresetDescription"),
-      },
-      ...runtimeCustomization.continue.presets.map((preset) => ({
-        value: preset.id,
-        label: preset.name,
-        description:
-          preset.description ??
-          t("composer.runtimeControls.presetDescription", {
-            rules: preset.rules.filter((rule) => rule.enabled).length,
-            prompts: preset.prompts.length,
-          }),
-      })),
-    ];
-  }, [activeRuntimeSelection?.provider, runtimeCustomization, t]);
-
-  const runtimeActionOptions = useMemo<RuntimeActionChoice[]>(() => {
-    if (!runtimeNativeSnapshot) {
-      return [];
-    }
-    const nativePrompts = runtimeNativeSnapshot.prompts;
-    const selectedPreset =
-      activeRuntimeSelection?.provider === "continue"
-        ? runtimeCustomization?.continue.presets.find(
-            (preset) =>
-              preset.id ===
-              (selectedContinuePreset ||
-                runtimeCustomization.continue.defaultPresetId),
-          )
-        : undefined;
-    return [
-      {
-        value: "",
-        label: t("composer.runtimeControls.noAction"),
-        description: t("composer.runtimeControls.noActionDescription"),
-      },
-      ...(activeRuntimeSelection?.provider === "opencode"
-        ? runtimeNativeSnapshot.commands.map((command) => ({
-            value: JSON.stringify(["command", command.id]),
-            label: `/${command.name}`,
-            description:
-              command.description ??
-              t("composer.runtimeControls.commandDescription"),
-            action: {
-              type: "command" as const,
-              id: command.id,
-            },
-          }))
-        : []),
-      ...nativePrompts.map((prompt) => ({
-        value: JSON.stringify(["native-prompt", prompt.id]),
-        label: prompt.name,
-        description:
-          prompt.description ?? t("composer.runtimeControls.promptDescription"),
-        action: {
-          type: "prompt" as const,
-          prompt: prompt.prompt,
-        },
-      })),
-      ...(selectedPreset?.prompts.map((prompt) => ({
-        value: JSON.stringify(["preset-prompt", selectedPreset.id, prompt.id]),
-        label: prompt.name,
-        description:
-          prompt.description ?? t("composer.runtimeControls.promptDescription"),
-        action: {
-          type: "prompt" as const,
-          prompt: prompt.prompt,
-        },
-      })) ?? []),
-    ];
-  }, [
-    activeRuntimeSelection?.provider,
-    runtimeCustomization,
-    runtimeNativeSnapshot,
-    selectedContinuePreset,
-    t,
-  ]);
-
-  const selectRuntimeAction = useCallback(
-    (value: string): void => {
-      if (!value) {
-        setSelectedRuntimeCommand("");
-        return;
-      }
-      const choice = runtimeActionOptions.find(
-        (candidate) => candidate.value === value,
-      );
-      if (choice?.action?.type === "command") {
-        setSelectedRuntimeCommand(choice.action.id);
-        return;
-      }
-      if (choice?.action?.type === "prompt") {
-        setInput(choice.action.prompt);
-        setSelectedRuntimeCommand("");
-        requestAnimationFrame(() => {
-          resizeComposerTextarea(inputRef.current);
-          inputRef.current?.focus();
-        });
-      }
-    },
-    [runtimeActionOptions, setInput],
-  );
   // The committed active ID, or a just-created conversation until the next
   // commit, so repeated new-conversation requests reuse it.
   const conversationNavigationRef = useRef({ activeId });
@@ -2947,8 +2619,6 @@ function App(): React.JSX.Element {
     busyConversationIdsRef.current = new Set([...activityByConversationId.keys(), ...queuedConversationIds]);
   }, [activityByConversationId, queuedConversationIds]);
   const pendingSidebarApprovals = usePendingSidebarApprovals(conversationStore);
-  // Pending supervisor suggestions; earlier report proposals are migrated into them.
-  const [pendingHeartbeatSuggestionCount, setPendingHeartbeatSuggestionCount] = useState(0);
 
   const updateMessage = useCallback(
     (
@@ -3045,67 +2715,6 @@ function App(): React.JSX.Element {
       );
     });
   }, [recordActivity, updateRequestActivity]);
-
-  const refreshKnowledge = useCallback(
-    async (libraryId?: string): Promise<KnowledgeSnapshot> => {
-      const requestId = ++knowledgeLoadRequestRef.current;
-      try {
-        const [snapshot, instances] = await Promise.all([
-          window.goodbuddy.knowledge.getSnapshot(libraryId),
-          window.goodbuddy.knowledge.externalInstancesList(),
-        ]);
-        if (requestId !== knowledgeLoadRequestRef.current) {
-          return snapshot;
-        }
-        failedKnowledgeLibraryIdRef.current = undefined;
-        setKnowledgeSnapshot(snapshot);
-        setExternalInstances(instances);
-        setKnowledgeLoadError(undefined);
-        const availableIds = new Set(
-          snapshot.libraries.map((library) => library.id),
-        );
-        setConversations((current) =>
-          current.map((conversation) => {
-            const previous = conversation.knowledgeLibraryIds ?? [];
-            const next = previous.filter((id) => availableIds.has(id));
-            return previous.length === next.length
-              ? conversation
-              : {
-                  ...conversation,
-                  knowledgeLibraryIds: next,
-                  updatedAt: Date.now(),
-                };
-          }),
-        );
-        return snapshot;
-      } catch (reason) {
-        if (requestId !== knowledgeLoadRequestRef.current) {
-          throw reason;
-        }
-        failedKnowledgeLibraryIdRef.current = libraryId;
-        setKnowledgeLoadError(
-          displayErrorMessage(
-            reason,
-            tRef.current("notices.knowledgeReadFailed"),
-          ),
-        );
-        throw reason;
-      }
-    },
-    [setConversations],
-  );
-
-  const retryKnowledgeLoad = useCallback(async (): Promise<void> => {
-    setKnowledgeLoading(true);
-    setKnowledgeLoadError(undefined);
-    try {
-      await refreshKnowledge(failedKnowledgeLibraryIdRef.current);
-    } catch {
-      // The recoverable page state is set by refreshKnowledge.
-    } finally {
-      setKnowledgeLoading(false);
-    }
-  }, [refreshKnowledge]);
 
   /** Writes the conversation layer (undefined = follow the project) and refreshes status. */
   const switchRuntime = useCallback(
@@ -3208,29 +2817,6 @@ function App(): React.JSX.Element {
   const refreshTokenUsage = useCallback(async (): Promise<void> => {
     setTokenUsage(await window.goodbuddy.usage.getTokenSummary());
   }, []);
-
-  const loadWorkspaceChanges = useCallback(
-    async (projectId: string): Promise<void> => {
-      const requestId = workspaceChangesRequestRef.current + 1;
-      workspaceChangesRequestRef.current = requestId;
-      const changes = await window.goodbuddy.workspace.getChanges(projectId);
-      if (
-        workspaceChangesRequestRef.current === requestId &&
-        activeProjectIdRef.current === projectId
-      ) {
-        setWorkspaceChanges((current) => ({
-          projectId,
-          changes:
-            changes.error &&
-            current?.projectId === projectId &&
-            current.changes.available
-              ? { ...current.changes, error: changes.error }
-              : changes,
-        }));
-      }
-    },
-    [],
-  );
 
   const releaseConversationQueueAfterRun = useCallback(
     (run: Pick<ActiveRun, "conversationId" | "projectId">): void => {
@@ -3358,20 +2944,15 @@ function App(): React.JSX.Element {
 
   useEffect(
     () =>
-      window.goodbuddy.app.onBeforeQuit((reason) => persistForDesktopQuit(reason, () => ({
-            ready: conversationStoreReady,
-            activeRequests: activeRuns.current.size + preparingConversations.current.size,
-            taskStatuses: taskStore.getTasks().map(task => task.status),
-            hasComposerDrafts: composerDrafts.hasDrafts(), knowledgeBusy: knowledgeOperationCount > 0,
-      }), async () => {
+      window.goodbuddy.app.onBeforeQuit(async () => {
         await persistActivityHistory();
         if (!conversationStoreReady) {
           return;
         }
         await conversationPersistence.flushForQuit();
         await attachmentSaveQueue.current;
-      })),
-    [conversationStoreReady, persistActivityHistory, conversationPersistence, taskStore, composerDrafts, knowledgeOperationCount],
+      }),
+    [conversationStoreReady, persistActivityHistory, conversationPersistence],
   );
 
   // Main's "data changed" notifications: conversation-refresh.ts re-reads
@@ -3843,68 +3424,6 @@ function App(): React.JSX.Element {
       );
   }, [activeProjectId]);
 
-  const refreshWorkspaceChanges = useCallback(async (): Promise<void> => {
-    if (!activeProjectId) {
-      workspaceChangesRequestRef.current += 1;
-      setWorkspaceChanges(undefined);
-      return;
-    }
-    await loadWorkspaceChanges(activeProjectId);
-  }, [activeProjectId, loadWorkspaceChanges]);
-
-  const listWorkspaceDirectory = useCallback(
-    async (path: string) => {
-      if (!activeProjectId) {
-        throw new Error(tRef.current("notices.selectProject"));
-      }
-      return window.goodbuddy.workspace.listDirectory(activeProjectId, path);
-    },
-    [activeProjectId],
-  );
-
-  const loadWorkspaceFile = useCallback(
-    async (path: string, offsetBytes = 0) => {
-      if (!activeProjectId) {
-        throw new Error(tRef.current("notices.selectProject"));
-      }
-      return window.goodbuddy.workspace.readFile(
-        activeProjectId,
-        path,
-        offsetBytes,
-      );
-    },
-    [activeProjectId],
-  );
-  const loadWorkspaceDiff = useCallback(
-    async (path: string) => {
-      if (!activeProjectId)
-        throw new Error(tRef.current("notices.selectProject"));
-      return window.goodbuddy.workspace.getFileDiff(activeProjectId, path);
-    },
-    [activeProjectId],
-  );
-  const openWorkspaceEntry = useCallback(
-    async (path: string, type: "file" | "directory"): Promise<void> => {
-      if (!activeProjectId) {
-        throw new Error(tRef.current("notices.selectProject"));
-      }
-      await window.goodbuddy.workspace.openPath(activeProjectId, path, type);
-    },
-    [activeProjectId],
-  );
-
-  useEffect(() => {
-    const timeout = setTimeout(() => {
-      void refreshWorkspaceChanges().catch(() => {
-        notify({
-          tone: "error",
-          message: tRef.current("notices.workspaceChangesReadFailed"),
-        });
-      });
-    }, 0);
-    return () => clearTimeout(timeout);
-  }, [refreshWorkspaceChanges]);
-
   useEffect(() => {
     void window.goodbuddy.experts
       .list()
@@ -3931,182 +3450,6 @@ function App(): React.JSX.Element {
         }),
       );
   }, [activeProjectId]);
-
-  const loadHeartbeats = useCallback(async () => {
-    const [configs, memories] = await Promise.all([
-      window.goodbuddy.heartbeats.list(),
-      window.goodbuddy.memory.list(),
-    ]);
-    const history = await window.goodbuddy.heartbeats.history();
-    // Main returns no suggestions while the supervisor is disabled.
-    const suggestions = await window.goodbuddy.supervision?.suggestions?.({ status: "pending", limit: 100 })
-      .catch(() => []) ?? [];
-    return {
-      configs,
-      memories,
-      runs: history.runs,
-      entries: history.entries,
-      pendingSuggestions: suggestions.length,
-    };
-  }, []);
-
-  const refreshHeartbeats = useCallback(async (): Promise<void> => {
-    const requestId = ++heartbeatLoadRequestRef.current;
-    const result = await loadHeartbeats();
-    if (requestId !== heartbeatLoadRequestRef.current) {
-      return;
-    }
-    setAssistantHeartbeats(result.configs);
-    setHeartbeatMemories(result.memories);
-    setHeartbeatRuns(result.runs);
-    setHeartbeatEntries(result.entries);
-    setPendingHeartbeatSuggestionCount(result.pendingSuggestions);
-  }, [loadHeartbeats]);
-
-  useEffect(() => {
-    if (projects.length === 0) {
-      return;
-    }
-    const requestId = ++heartbeatLoadRequestRef.current;
-    const timeout = setTimeout(() => {
-      if (requestId !== heartbeatLoadRequestRef.current) {
-        return;
-      }
-      setHeartbeatLoading(true);
-      setHeartbeatLoadError(undefined);
-      setAssistantHeartbeats([]);
-      setHeartbeatRuns([]);
-      setHeartbeatEntries([]);
-      void loadHeartbeats()
-        .then((result) => {
-          if (requestId !== heartbeatLoadRequestRef.current) {
-            return;
-          }
-          setAssistantHeartbeats(result.configs);
-          setHeartbeatMemories(result.memories);
-          setHeartbeatRuns(result.runs);
-          setHeartbeatEntries(result.entries);
-          setPendingHeartbeatSuggestionCount(result.pendingSuggestions);
-          setHeartbeatLoadError(undefined);
-        })
-        .catch((reason: unknown) => {
-          if (requestId !== heartbeatLoadRequestRef.current) {
-            return;
-          }
-          setHeartbeatLoadError(
-            displayErrorMessage(
-              reason,
-              tRef.current("notices.heartbeatReadFailed"),
-            ),
-          );
-        })
-        .finally(() => {
-          if (requestId === heartbeatLoadRequestRef.current) {
-            setHeartbeatLoading(false);
-          }
-        });
-    }, 0);
-    return () => {
-      clearTimeout(timeout);
-      if (requestId === heartbeatLoadRequestRef.current) {
-        heartbeatLoadRequestRef.current += 1;
-      }
-    };
-  }, [loadHeartbeats, projects.length]);
-
-  const refreshHeartbeatCenter = useCallback(async (): Promise<void> => {
-    await refreshHeartbeats();
-  }, [refreshHeartbeats]);
-
-  const retryHeartbeatLoad = useCallback(async (): Promise<void> => {
-    setHeartbeatLoading(true);
-    setHeartbeatLoadError(undefined);
-    try {
-      await refreshHeartbeatCenter();
-      setHeartbeatLoadError(undefined);
-    } catch (reason) {
-      setHeartbeatLoadError(
-        displayErrorMessage(
-          reason,
-          tRef.current("notices.heartbeatReadFailed"),
-        ),
-      );
-    } finally {
-      setHeartbeatLoading(false);
-    }
-  }, [refreshHeartbeatCenter]);
-
-  const createHeartbeat = useCallback(
-    async (input: HeartbeatCreateInput): Promise<void> => {
-      await window.goodbuddy.heartbeats.create(input);
-      await refreshHeartbeats();
-    },
-    [refreshHeartbeats],
-  );
-
-  const updateHeartbeat = useCallback(
-    async (heartbeatId: string, input: HeartbeatUpdateInput): Promise<void> => {
-      await window.goodbuddy.heartbeats.update(heartbeatId, input);
-      await refreshHeartbeats();
-    },
-    [refreshHeartbeats],
-  );
-
-  const removeHeartbeat = useCallback(
-    async (heartbeatId: string): Promise<void> => {
-      await window.goodbuddy.heartbeats.remove(heartbeatId);
-      await refreshHeartbeats();
-    },
-    [refreshHeartbeats],
-  );
-
-  const runHeartbeat = useCallback(
-    async (heartbeatId: string): Promise<void> => {
-      await window.goodbuddy.heartbeats.runNow(heartbeatId);
-      await refreshHeartbeatCenter();
-    },
-    [refreshHeartbeatCenter],
-  );
-
-  const setHeartbeatPaused = useCallback(
-    async (heartbeatId: string, paused: boolean): Promise<void> => {
-      await window.goodbuddy.heartbeats.setPaused(heartbeatId, paused);
-      await refreshHeartbeats();
-    },
-    [refreshHeartbeats],
-  );
-
-  useEffect(() => {
-    if (view !== "heartbeat") {
-      return;
-    }
-    let refreshing = false;
-    const refresh = (): void => {
-      if (refreshing) {
-        return;
-      }
-      refreshing = true;
-      void refreshHeartbeatCenter()
-        .then(() => setHeartbeatLoadError(undefined))
-        .catch((reason: unknown) =>
-          setHeartbeatLoadError(
-            displayErrorMessage(
-              reason,
-              tRef.current("notices.heartbeatRefreshFailed"),
-            ),
-          ),
-        )
-        .finally(() => {
-          refreshing = false;
-        });
-    };
-    const timeout = setTimeout(refresh, 0);
-    const interval = setInterval(refresh, 30_000);
-    return () => {
-      clearTimeout(timeout);
-      clearInterval(interval);
-    };
-  }, [refreshHeartbeatCenter, view]);
 
   useEffect(() => {
     void window.goodbuddy.tasks
@@ -4174,41 +3517,6 @@ function App(): React.JSX.Element {
   useArtifactHydration(taskStore, activeConversation?.artifactIds, hydratingArtifactIds);
 
   useEffect(() => {
-    const timeout = setTimeout(() => {
-      void refreshKnowledge()
-        .catch(() => {
-          // refreshKnowledge exposes a recoverable page-local error.
-        })
-        .finally(() => setKnowledgeLoading(false));
-    }, 0);
-    return () => clearTimeout(timeout);
-  }, [refreshKnowledge]);
-
-  useEffect(() => {
-    if (
-      knowledgeLoadError ||
-      (view !== "knowledge" && knowledgeOperationCount === 0)
-    ) {
-      return;
-    }
-    const interval = setInterval(
-      () => {
-        void refreshKnowledge(knowledgeSnapshot.selectedLibraryId).catch(() => {
-          // The task center keeps the last successful snapshot while polling.
-        });
-      },
-      knowledgeOperationCount > 0 ? 350 : 1_000,
-    );
-    return () => clearInterval(interval);
-  }, [
-    knowledgeLoadError,
-    knowledgeOperationCount,
-    knowledgeSnapshot.selectedLibraryId,
-    refreshKnowledge,
-    view,
-  ]);
-
-  useEffect(() => {
     void Promise.all([
       window.goodbuddy.settings.getRuntime(),
       window.goodbuddy.agent.getStatus(),
@@ -4260,7 +3568,7 @@ function App(): React.JSX.Element {
       }));
     });
     const removeOpenSettingsListener = window.goodbuddy.app.onOpenSettings((category) => {
-      setSettingsInitialCategory(category ?? "runtime");
+      setSettingsInitialCategory(category ?? "appearance");
       setView("settings");
     });
     return () => {
@@ -4509,19 +3817,7 @@ function App(): React.JSX.Element {
         (schedule) => !referencesDeletedProject(schedule.projectId),
       ),
     );
-    setAssistantHeartbeats((current) =>
-      current.flatMap((heartbeat) => {
-        if (heartbeat.scope.kind === "global") {
-          return heartbeat;
-        }
-        const projectIds = heartbeat.scope.projectIds.filter(
-          (id) => !deletedProjectIds.has(id),
-        );
-        return projectIds.length > 0
-          ? [{ ...heartbeat, scope: { kind: "projects", projectIds } }]
-          : [];
-      }),
-    );
+    heartbeatCenter.pruneProjects(deletedProjectIds);
     if (!deletedProjectIds.has(activeProjectIdRef.current)) {
       return;
     }
@@ -4559,13 +3855,7 @@ function App(): React.JSX.Element {
             memory.id === memoryId ? { ...memory, status } : memory,
           ),
     );
-    setHeartbeatMemories((current) =>
-      status === "rejected"
-        ? current.filter((memory) => memory.id !== memoryId)
-        : current.map((memory) =>
-            memory.id === memoryId ? { ...memory, status } : memory,
-          ),
-    );
+    heartbeatCenter.patchMemoryStatus(memoryId, status);
   };
 
   const useHeartbeatTask = (task: AssistantTask): void => {
@@ -4928,129 +4218,6 @@ function App(): React.JSX.Element {
     URL.revokeObjectURL(url);
     notify({ tone: "success", message: t("notices.conversationExported") });
   };
-
-  const openImageViewer = useCallback(
-    (item: ImageViewerItem, trigger: HTMLElement): void => {
-      if (!imageDataUrlPattern.test(item.src)) {
-        notify({
-          tone: "error",
-          message: tRef.current("notices.imageUnavailable"),
-        });
-        return;
-      }
-      imageViewerTriggerRef.current = trigger;
-      setImageViewerItem(item);
-    },
-    [],
-  );
-
-  const closeImageViewer = (): void => {
-    const trigger = imageViewerTriggerRef.current;
-    setImageViewerItem(undefined);
-    imageViewerTriggerRef.current = undefined;
-    requestAnimationFrame(() => trigger?.focus());
-  };
-
-  const openCitationContext = useCallback(
-    async (reference: KnowledgeSearchReference): Promise<void> => {
-      const request = ++citationRequestRef.current;
-      if (reference.external) {
-        setCitationDialog({ reference, loading: false });
-        return;
-      }
-      setCitationDialog({
-        reference,
-        loading: true,
-      });
-      if (!reference.chunkId || !reference.documentId) {
-        setCitationDialog({
-          reference,
-          loading: false,
-          error: tRef.current("chat.citations.contextUnavailable"),
-        });
-        return;
-      }
-      try {
-        const context = await window.goodbuddy.knowledge.getReferenceContext({
-          knowledgeBaseId: reference.libraryId,
-          documentId: reference.documentId,
-          chunkId: reference.chunkId,
-        });
-        if (request !== citationRequestRef.current) return;
-        setCitationDialog({
-          reference,
-          loading: false,
-          context: {
-            libraryName: reference.libraryName,
-            documentName: context.documentTitle,
-            sourceName: context.sourceDisplayName,
-            locator: context.locator,
-            matchedContent: context.matchedContent,
-            contextContent: context.contextContent,
-            truncated: context.truncated,
-          },
-        });
-      } catch (reason) {
-        if (request !== citationRequestRef.current) return;
-        setCitationDialog({
-          reference,
-          loading: false,
-          error:
-            reason instanceof Error
-              ? reason.message
-              : tRef.current("chat.citations.contextUnavailable"),
-        });
-      }
-    },
-    [],
-  );
-
-  const openCitationSource = useCallback(
-    async (reference: KnowledgeSearchReference): Promise<void> => {
-      if (reference.external || !reference.chunkId || !reference.documentId) {
-        return;
-      }
-      try {
-        await window.goodbuddy.knowledge.openReferenceSource({
-          knowledgeBaseId: reference.libraryId,
-          documentId: reference.documentId,
-          chunkId: reference.chunkId,
-        });
-      } catch (reason) {
-        notify({
-          tone: "error",
-          message:
-            reason instanceof Error
-              ? reason.message
-              : tRef.current("chat.citations.openFailed"),
-        });
-      }
-    },
-    [],
-  );
-
-  const downloadImage = useCallback((item: ImageViewerItem): void => {
-    if (!imageDataUrlPattern.test(item.src)) {
-      notify({
-        tone: "error",
-        message: tRef.current("notices.imageUnavailable"),
-      });
-      return;
-    }
-    const anchor = document.createElement("a");
-    anchor.href = item.src;
-    anchor.download = getImageDownloadName(
-      item.title,
-      item.src,
-      tRef.current("chat.images.fallbackTitle"),
-    );
-    anchor.rel = "noopener";
-    anchor.click();
-    notify({
-      tone: "info",
-      message: tRef.current("notices.imageDownloadStarted"),
-    });
-  }, []);
 
   const submit = async (
     queuedDispatch?: ConversationQueueDispatch,
@@ -5546,75 +4713,6 @@ function App(): React.JSX.Element {
     };
   });
 
-  const compactRuntimeContext = async (): Promise<void> => {
-    if (
-      !activeConversation ||
-      !activeRuntimeSelection ||
-      !runtimeContextCompactAvailable ||
-      runtimeContextCompacting ||
-      isRunning
-    ) {
-      return;
-    }
-    let completeConversation: Conversation;
-    try { completeConversation = await ensureConversationHistory(activeConversation.id); }
-    catch {
-      notify({ tone: "error", message: t("notices.remoteConversationRefreshFailed") });
-      return;
-    }
-    const history = buildRuntimeHistory(completeConversation.messages);
-    if (history.length < 2) {
-      notify({
-        tone: "info",
-        message: t("composer.context.nothingToCompact"),
-        dedupeKey: "runtime-context-compact",
-      });
-      return;
-    }
-    const requestId = crypto.randomUUID();
-    setRuntimeContextCompacting(true);
-    try {
-      const result = await window.goodbuddy.agent.compactConversation({
-        requestId,
-        conversationId: activeConversation.id,
-        projectId: activeConversation.projectId,
-        runtimeSelection: activeRuntimeSelection,
-        history: history.map((message) => ({
-          role: message.role,
-          content: message.content,
-        })),
-        historyMessageIds: history.map((message) => message.id),
-        contextCompressionState: activeConversation.contextCompressionState,
-      });
-      if (result.contextCompressionState || result.compacted) {
-        setConversations((current) => current.map((conversation) =>
-          conversation.id === activeConversation.id
-            ? applyManualCompaction(conversation, {
-                history, result,
-                previousState: activeConversation.contextCompressionState,
-                runtimeSelectionKey: agentRuntimeSelectionKey(activeRuntimeSelection),
-              })
-            : conversation));
-      }
-      notify({
-        tone: result.compacted ? "success" : "info",
-        message: result.detail,
-        dedupeKey: "runtime-context-compact",
-      });
-    } catch (reason) {
-      notify({
-        tone: "error",
-        message:
-          reason instanceof Error
-            ? reason.message
-            : t("composer.context.compactFailed"),
-        dedupeKey: "runtime-context-compact",
-      });
-    } finally {
-      setRuntimeContextCompacting(false);
-    }
-  };
-
   const stop = async (): Promise<void> => {
     const requestId = [...activeRuns.current.entries()].find(
       ([, run]) => run.conversationId === activeId,
@@ -5723,6 +4821,11 @@ function App(): React.JSX.Element {
     setView("settings");
   }, [setView]);
 
+  // Runtime settings live in the Application Center (Runtime tab).
+  const openRuntimeSettings = useCallback((provider: AgentRuntimeProvider): void => {
+    setApplicationCenterChannel(undefined); setApplicationCenterRuntime(provider); setApplicationCenterOpen(true);
+  }, []);
+
   const reselectImageSources = useCallback((operation: ImageOperation): void => {
     if (operation.conversationId !== activeConversationIdRef.current) return;
     setConversationInput(operation.conversationId, current => current || t("chat.images.recoveryPrompt", {
@@ -5751,238 +4854,6 @@ function App(): React.JSX.Element {
     }
   };
 
-  const startWebSpeechInput = async (): Promise<void> => {
-    const SpeechRecognition = getSpeechRecognitionConstructor(window);
-    if (!SpeechRecognition) {
-      notify({
-        tone: "info",
-        message: t("composer.voice.unsupported"),
-      });
-      return;
-    }
-    setVoiceListening(true);
-    setVoiceRecording(false);
-    let started = false;
-    try {
-      const prepared = await prepareSpeechRecognition(
-        SpeechRecognition,
-        "zh-CN",
-        () => {
-          notify({
-            tone: "info",
-            message: t("composer.voice.downloadingPack"),
-            dedupeKey: "speech-status",
-          });
-        },
-      );
-      const { recognition } = prepared;
-      recognition.onresult = (event) => {
-        const transcript = event.results[0]?.[0]?.transcript?.trim();
-        if (transcript) {
-          setInput((current) =>
-            current ? `${current} ${transcript}` : transcript,
-          );
-          notify({
-            tone: "success",
-            message: t("composer.voice.transcribed"),
-            dedupeKey: "speech-status",
-          });
-        }
-      };
-      recognition.onerror = (event) => {
-        notify({
-          tone: "error",
-          message: describeSpeechRecognitionError(event),
-          dedupeKey: "speech-status",
-        });
-        setVoiceListening(false);
-        setVoiceRecording(false);
-      };
-      recognition.onend = () => {
-        setVoiceListening(false);
-        setVoiceRecording(false);
-      };
-      recognition.start();
-      started = true;
-      setVoiceRecording(true);
-      notify({
-        tone: "info",
-        message: prepared.local
-          ? t("composer.voice.localListening")
-          : t("composer.voice.systemListening"),
-        dedupeKey: "speech-status",
-      });
-    } catch (reason) {
-      notify({
-        tone: "error",
-        message:
-          reason instanceof Error
-            ? reason.message
-            : t("composer.voice.startFailed"),
-        dedupeKey: "speech-status",
-      });
-    } finally {
-      if (!started) {
-        setVoiceListening(false);
-        setVoiceRecording(false);
-      }
-    }
-  };
-
-  const startVoiceInput = async (): Promise<void> => {
-    const conversationId = activeId;
-    const speech = window.goodbuddy.speech;
-    if (!speech) {
-      await startWebSpeechInput();
-      return;
-    }
-    const audioWindow = window as typeof window & {
-      webkitAudioContext?: typeof AudioContext;
-    };
-    const AudioContextType =
-      audioWindow.AudioContext ?? audioWindow.webkitAudioContext;
-    if (!navigator.mediaDevices?.getUserMedia || !AudioContextType) {
-      notify({
-        tone: "error",
-        message: t("composer.voice.microphoneUnavailable"),
-        dedupeKey: "speech-status",
-      });
-      return;
-    }
-    setVoiceListening(true);
-    setVoiceRecording(false);
-    voiceStartingRef.current = true;
-    try {
-      const recording = await startPcmRecording(
-        navigator.mediaDevices,
-        AudioContextType,
-      );
-      voiceStartingRef.current = false;
-      if (voiceDisposedRef.current) {
-        void recording.result.catch(() => undefined);
-        recording.cancel();
-        return;
-      }
-      voiceRecordingRef.current = recording;
-      setVoiceRecording(true);
-      notify({
-        tone: "info",
-        message: t("composer.voice.recording"),
-        dedupeKey: "speech-status",
-      });
-      void recording.result
-        .then(async ({ audio, sampleRate }) => {
-          if (voiceDisposedRef.current) return;
-          voiceRecordingRef.current = undefined;
-          setVoiceRecording(false);
-          const requestId = crypto.randomUUID();
-          voiceRequestIdRef.current = requestId;
-          notify({
-            tone: "info",
-            message: t("composer.voice.localRecognizing"),
-            dedupeKey: "speech-status",
-          });
-          const result = await transcribeSpeechWithProgress({
-            requestId,
-            sampleRate,
-            audio,
-          }, conversationId);
-          if (voiceDisposedRef.current || voiceRequestIdRef.current !== requestId) {
-            return;
-          }
-          const transcript = result.text.trim();
-          if (!transcript) {
-            notify({
-              tone: "info",
-              message: t("composer.voice.noSpeech"),
-              dedupeKey: "speech-status",
-            });
-            return;
-          }
-          setConversationInput(conversationId, (current) =>
-            current ? `${current} ${transcript}` : transcript,
-          );
-          notify({
-            tone: "success",
-            message: t("composer.voice.transcribed"),
-            dedupeKey: "speech-status",
-          });
-        })
-        .catch((reason: unknown) => {
-          notify({
-            tone:
-              reason instanceof Error && reason.name === "AbortError"
-                ? "info"
-                : "error",
-            message:
-              reason instanceof Error && reason.name === "AbortError"
-                ? t("composer.voice.cancelled")
-                : reason instanceof Error
-                  ? reason.message
-                  : t("composer.voice.localFailed"),
-            dedupeKey: "speech-status",
-          });
-        })
-        .finally(() => {
-          voiceStartingRef.current = false;
-          voiceRequestIdRef.current = undefined;
-          setVoiceListening(false);
-          setVoiceRecording(false);
-        });
-    } catch (reason) {
-      voiceStartingRef.current = false;
-      setVoiceListening(false);
-      setVoiceRecording(false);
-      notify({
-        tone: "error",
-        message:
-          reason instanceof Error && reason.name === "NotAllowedError"
-            ? t("composer.voice.permissionDenied")
-            : reason instanceof Error
-              ? reason.message
-              : t("composer.voice.recordingStartFailed"),
-        dedupeKey: "speech-status",
-      });
-    }
-  };
-
-  const toggleVoiceInput = (): void => {
-    if (voiceStartingRef.current) {
-      return;
-    }
-    const recording = voiceRecordingRef.current;
-    if (recording) {
-      setVoiceRecording(false);
-      recording.stop();
-      notify({
-        tone: "info",
-        message: t("composer.voice.preparing"),
-        dedupeKey: "speech-status",
-      });
-      return;
-    }
-    const requestId = voiceRequestIdRef.current;
-    if (requestId) {
-      speechTranscriptionStore.clear(requestId);
-      voiceStartingRef.current = true;
-      voiceRequestIdRef.current = undefined;
-      void window.goodbuddy.speech?.cancel(requestId);
-      notify({
-        tone: "info",
-        message: t("composer.voice.cancelled"),
-        dedupeKey: "speech-status",
-      });
-      setVoiceListening(false);
-      setVoiceRecording(false);
-      return;
-    }
-    void startVoiceInput();
-  };
-
-  const refreshSelectedKnowledge = async (): Promise<void> => {
-    await refreshKnowledge(knowledgeSnapshot.selectedLibraryId);
-  };
-
   const createKnowledgeLibrary = async (
     input: Parameters<typeof window.goodbuddy.knowledge.createLibrary>[0],
   ): Promise<void> => {
@@ -5991,34 +4862,6 @@ function App(): React.JSX.Element {
     await refreshKnowledge(library.id);
   };
 
-  const deleteKnowledgeLibrary = async (libraryId: string): Promise<void> => {
-    await window.goodbuddy.knowledge.deleteLibrary(libraryId);
-    await refreshKnowledge();
-  };
-
-  const runKnowledgeSourceAction = async <T,>(
-    action: () => Promise<T>,
-  ): Promise<T> => {
-    setKnowledgeOperationCount((count) => {
-      const next = count + 1;
-      knowledgeOperationCountRef.current = next;
-      return next;
-    });
-    try {
-      const result = await action();
-      await refreshSelectedKnowledge();
-      return result;
-    } catch (error) {
-      await refreshSelectedKnowledge().catch(() => undefined);
-      throw error;
-    } finally {
-      setKnowledgeOperationCount((count) => {
-        const next = Math.max(0, count - 1);
-        knowledgeOperationCountRef.current = next;
-        return next;
-      });
-    }
-  };
   const knowledgeWorkspaceActions = useKnowledgeWorkspaceActions({
     notify,
     t,
@@ -6455,10 +5298,7 @@ function App(): React.JSX.Element {
       setAssistantArtifacts([]);
       setAssistantMemories([]);
       setAssistantSchedules([]);
-      setAssistantHeartbeats([]);
-      setHeartbeatEntries([]);
-      setHeartbeatRuns([]);
-      setHeartbeatMemories([]);
+      heartbeatCenter.reset();
       setKnowledgeSnapshot({
         libraries: [],
         sources: [],
@@ -6516,6 +5356,15 @@ function App(): React.JSX.Element {
       : (activeRuntimeSelection?.provider === "opencode" ||
           activeRuntimeSelection?.provider === "continue") &&
         runtimeNativeSnapshot?.context.manualCompact === true;
+  const { runtimeContextCompacting, compactRuntimeContext } = useRuntimeContextCompaction({
+    conversation: activeConversation,
+    selection: activeRuntimeSelection,
+    available: runtimeContextCompactAvailable,
+    running: isRunning,
+    ensureConversationHistory,
+    setConversations,
+    notify,
+  });
 
   const nativeClientAvailable = activeProject?.executionSpace.kind === "local" && (activeRuntimeSelection?.provider === "continue" ||
     activeRuntimeSelection?.provider === "opencode" ||
@@ -6571,6 +5420,7 @@ function App(): React.JSX.Element {
     compactRuntimeContext: () => void compactRuntimeContext(),
     openImageViewer,
     openModelSettings: openImageModelSettings,
+    openRuntimeSettings,
     setEnabledKnowledgeLibraryIds,
     setStoryGraphEnabled: async (conversationId, enabled) => {
       persistLocalConversationChanges();
@@ -6853,10 +5703,6 @@ function App(): React.JSX.Element {
         : undefined,
     [statsConversationId, statsDurationMs, statsIncomplete, statsMessageCount],
   );
-  const activeWorkspaceChanges =
-    workspaceChanges?.projectId === activeProjectId
-      ? workspaceChanges.changes
-      : undefined;
   const roleSelectionModelLabel = !runtimeSettings?.subagentSmartRoutingEnabled
     ? undefined
     : runtimeSettings.roleSelectionModelProfileId
@@ -7063,7 +5909,7 @@ function App(): React.JSX.Element {
         }),
         navigate: (id) => { setActiveId(id); setView('chat'); },
         notify: (message) => notify({ tone: 'success', message }),
-        openImage: (src, title, trigger) => { imageViewerTriggerRef.current = trigger; setImageViewerItem({ src, title }); }
+        openImage: (src, title, trigger) => showImage({ src, title }, trigger)
       }}>
       {workbenchLayout && (
         <>
@@ -7599,23 +6445,23 @@ function App(): React.JSX.Element {
                         active={view === 'heartbeat'}
                         graphNavigation={supervisionGraphNavigation}
                         onOpenConversation={openActivityConversation}
-                        configs={assistantHeartbeats}
-                        entries={heartbeatEntries}
-                        loadError={heartbeatLoadError}
-                        loading={heartbeatLoading}
-                        memories={heartbeatMemories}
-                        onCreate={createHeartbeat}
-                        onRefresh={retryHeartbeatLoad}
-                        onRetryLoad={retryHeartbeatLoad}
-                        onRemove={removeHeartbeat}
-                        onRunNow={runHeartbeat}
+                        configs={heartbeatCenter.configs}
+                        entries={heartbeatCenter.entries}
+                        loadError={heartbeatCenter.loadError}
+                        loading={heartbeatCenter.loading}
+                        memories={heartbeatCenter.memories}
+                        onCreate={heartbeatCenter.create}
+                        onRefresh={heartbeatCenter.retryLoad}
+                        onRetryLoad={heartbeatCenter.retryLoad}
+                        onRemove={heartbeatCenter.remove}
+                        onRunNow={heartbeatCenter.runNow}
                         onSetMemoryStatus={heartbeatActions.onSetMemoryStatus}
-                        onSetPaused={setHeartbeatPaused}
+                        onSetPaused={heartbeatCenter.setPaused}
                         onSetTaskStatus={heartbeatActions.onSetTaskStatus}
-                        onUpdate={updateHeartbeat}
+                        onUpdate={heartbeatCenter.update}
                         onUseFollowUpTask={heartbeatActions.onUseFollowUpTask}
                         projects={projects}
-                        runs={heartbeatRuns}
+                        runs={heartbeatCenter.runs}
                         tasks={heartbeatTasks}
                       /> : <EmptyState level="page" icon={<HeartPulse size={28} />} title={t('applications.disabledPage')} description={t('applications.disabledPageDescription')} />}
                     </LazyRoute>
@@ -7675,6 +6521,7 @@ function App(): React.JSX.Element {
                 onClose={() => {
                   setApplicationCenterOpen(false);
                   setApplicationCenterChannel(undefined);
+                  setApplicationCenterRuntime(undefined); setApplicationCenterSettings(false);
                 }}
                 onOpen={(id) => {
                   if (!isApplicationOpenable(applicationSettings, id)) return;
@@ -7690,9 +6537,13 @@ function App(): React.JSX.Element {
                   onOpenImageModelSettings: () => {
                     setApplicationCenterOpen(false);
                     setApplicationCenterChannel(undefined);
+                    setApplicationCenterRuntime(undefined);
                     openImageModelSettings();
                   },
                 }}
+                initialRuntime={applicationCenterRuntime}
+                initialSettings={applicationCenterSettings}
+                onNotify={notify}
                 platform={{
                   projects,
                   initialChannel: applicationCenterChannel,
@@ -7742,9 +6593,8 @@ function App(): React.JSX.Element {
                   setView(id);
                   if (window.innerWidth < 900) setSidebarOpen(false);
                 }}
-                onManage={() => {
-                  setApplicationCenterOpen(true);
-                }}
+                onManage={() => { setApplicationCenterSettings(false); setApplicationCenterOpen(true); }}
+                onSettings={() => { setApplicationCenterSettings(true); setApplicationCenterOpen(true); }}
                 onRetry={() => void reloadApplicationSettings()}
               />
             )}
@@ -7829,83 +6679,7 @@ function App(): React.JSX.Element {
               snapshot={releaseNotes}
             />
           )}
-          {citationDialog && (
-            <KnowledgeCitationDialog
-              context={citationDialog.context}
-              error={citationDialog.error}
-              loading={citationDialog.loading}
-              onClose={() => { citationRequestRef.current++; setCitationDialog(undefined); }}
-              onOpenSource={async () => {
-                const { reference } = citationDialog;
-                if (reference.external || !reference.chunkId || !reference.documentId) {
-                  throw new Error(t("chat.citations.contextUnavailable"));
-                }
-                await window.goodbuddy.knowledge.openReferenceSource({
-                  knowledgeBaseId: reference.libraryId,
-                  documentId: reference.documentId,
-                  chunkId: reference.chunkId,
-                });
-              }}
-              reference={citationDialog.reference}
-            />
-          )}
-          {imageViewerItem && createPortal(
-            <div
-              className="image-viewer-backdrop"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  closeImageViewer();
-                }
-              }}
-            >
-              <section
-                aria-labelledby="image-viewer-title"
-                aria-modal="true"
-                className="image-viewer-dialog"
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    closeImageViewer();
-                    return;
-                  }
-                  trapTabFocus(event, imageViewerDialogRef.current);
-                }}
-                ref={imageViewerDialogRef}
-                role="dialog"
-              >
-                <header className="image-viewer-dialog__header">
-                  <strong id="image-viewer-title">
-                    {imageViewerItem.title}
-                  </strong>
-                  <div>
-                    <button
-                      aria-label={t("chat.images.downloadImage")}
-                      className="icon-button attachment-action"
-                      title={t("chat.images.downloadImage")}
-                      data-tooltip={t("chat.images.downloadImage")}
-                      onClick={() => downloadImage(imageViewerItem)}
-                      type="button"
-                    >
-                      <Download size={16} aria-hidden="true" />
-                    </button>
-                    <button
-                      aria-label={t("chat.images.closeViewer")}
-                      className="icon-button"
-                      onClick={closeImageViewer}
-                      ref={imageViewerCloseRef}
-                      type="button"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                </header>
-                <div className="image-viewer-dialog__content">
-                  <img alt={imageViewerItem.title} src={imageViewerItem.src} />
-                </div>
-              </section>
-            </div>,
-            document.body
-          )}
+          {mediaDialogs}
           {customTaskDialog && activeProject?.kind === "user" && (
             <ConversationListView store={conversationStore}>{(conversations) => (
             <CustomTaskDialog

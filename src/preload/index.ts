@@ -41,6 +41,7 @@ import {
   type RuntimeNativeSnapshotInput,
   type RuntimeSettings,
   type RuntimeSettingsInput,
+  type AgentRuntimeSettingsInput,
   type RuntimeConfigActionInput,
   type RuntimeFileSelectionKind,
   type RemoteProjectSaveProgress,
@@ -280,8 +281,7 @@ const desktopApi: DesktopApi = {
     onBeforeQuit: (listener) => {
       const handler = (
         _event: Electron.IpcRendererEvent,
-        requestId: string,
-        reason?: 'update'
+        requestId: string
       ): void => {
         const acknowledge = (failure?: string): void => {
           void ipcRenderer.invoke(
@@ -290,7 +290,7 @@ const desktopApi: DesktopApi = {
             failure
           )
         }
-        void Promise.resolve().then(() => listener(reason)).then(
+        void Promise.resolve().then(() => listener()).then(
           () => acknowledge(),
           error => acknowledge((error instanceof Error ? error.message : String(error)).slice(0, 2048))
         )
@@ -495,6 +495,11 @@ const desktopApi: DesktopApi = {
     updateRuntime: (input: RuntimeSettingsInput) =>
       ipcRenderer.invoke(
         ipcChannels.runtimeSettingsUpdate,
+        input
+      ) as Promise<RuntimeSettings>,
+    updateAgentRuntimes: (input: AgentRuntimeSettingsInput) =>
+      ipcRenderer.invoke(
+        ipcChannels.agentRuntimeSettingsUpdate,
         input
       ) as Promise<RuntimeSettings>,
     selectWorkspace: () =>
@@ -1694,14 +1699,6 @@ const desktopApi: DesktopApi = {
       ipcRenderer.invoke(
         ipcChannels.capabilitiesTestWebSearch
       ) as Promise<WebSearchTestResult>,
-    setComputerCapabilityEnabled: (
-      capabilityId: ComputerCapabilityId,
-      enabled: boolean
-    ) =>
-      ipcRenderer.invoke(ipcChannels.capabilitiesToggleComputer, {
-        capabilityId,
-        enabled
-      }) as Promise<CapabilitySnapshot>,
     setComputerCapabilityBrowserProfile: (
       capabilityId: ComputerCapabilityId,
       browserProfileId: string | null

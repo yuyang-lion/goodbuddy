@@ -474,7 +474,6 @@ describe('registerIpcHandlers computer capabilities', () => {
       importSkill: vi.fn(async () => snapshot),
       setBuiltinMcpServerEnabled: vi.fn(async () => snapshot),
       setBuiltinMcpServerAssignments: vi.fn(async () => snapshot),
-      setComputerCapabilityEnabled: vi.fn(async () => snapshot),
       getComputerCapabilityStatus: vi.fn(async () => ({
         enabled: true,
         supported: true
@@ -722,24 +721,11 @@ describe('registerIpcHandlers computer capabilities', () => {
 
     await expect(
       electronMocks.handlers.get(
-        ipcChannels.capabilitiesToggleComputer
-      )?.(event, {
-        capabilityId: 'host-browser-control',
-        enabled: true
-      })
-    ).resolves.toEqual(snapshot)
-    expect(
-      capabilityService.setComputerCapabilityEnabled
-    ).toHaveBeenCalledWith('host-browser-control', true)
-    expect(onRuntimeSettingsChanged).toHaveBeenCalledOnce()
-
-    await expect(
-      electronMocks.handlers.get(
         ipcChannels.capabilitiesToggleWebSearch
       )?.(event, false)
     ).resolves.toEqual(snapshot)
     expect(capabilityService.setWebSearchEnabled).toHaveBeenCalledWith(false)
-    expect(onRuntimeSettingsChanged).toHaveBeenCalledTimes(2)
+    expect(onRuntimeSettingsChanged).toHaveBeenCalledOnce()
 
     await expect(
       electronMocks.handlers.get(
@@ -764,7 +750,7 @@ describe('registerIpcHandlers computer capabilities', () => {
     expect(
       capabilityService.setBuiltinMcpServerAssignments
     ).toHaveBeenCalledWith('knowledge-base', ['model', 'continue'])
-    expect(onRuntimeSettingsChanged).toHaveBeenCalledTimes(4)
+    expect(onRuntimeSettingsChanged).toHaveBeenCalledTimes(3)
 
     electronMocks.showOpenDialog.mockResolvedValueOnce({
       canceled: false,
@@ -1079,7 +1065,7 @@ describe('registerIpcHandlers computer capabilities', () => {
     expect(capabilityService.createBrowserProfile).toHaveBeenCalledWith(
       '工作配置'
     )
-    expect(onRuntimeSettingsChanged).toHaveBeenCalledTimes(5)
+    expect(onRuntimeSettingsChanged).toHaveBeenCalledTimes(4)
 
     const capabilityChannels = [
       ipcChannels.capabilitiesSnapshot,
@@ -1099,7 +1085,6 @@ describe('registerIpcHandlers computer capabilities', () => {
       ipcChannels.capabilitiesTestMcp,
       ipcChannels.capabilitiesToggleWebSearch,
       ipcChannels.capabilitiesTestWebSearch,
-      ipcChannels.capabilitiesToggleComputer,
       ipcChannels.capabilitiesConfigureComputer,
       ipcChannels.capabilitiesDiagnoseComputer,
       ipcChannels.capabilitiesCreateBrowserProfile,
@@ -5161,11 +5146,11 @@ describe('registerIpcHandlers local conversation persistence', () => {
     ).toBe(false)
   })
 
-  it.each(['saved', 'save-failed', 'not-ready', 'busy'] as const)('requires successful renderer persistence before update restart: %s', async mode => {
+  it.each(['ready', 'not-ready'] as const)('uses ordinary quit persistence without task or renderer preflight on update: %s', async mode => {
     const assistantDatabase = {
       queueDueSchedules: vi.fn(() => []), listConversationQueueItems: vi.fn(() => []),
       listPendingConversationQueueIds: vi.fn(() => []),
-      listTasks: vi.fn(async () => mode === 'busy' ? [{ status: 'running' }] : [])
+      listTasks: vi.fn(async () => [{ status: 'running' }, { status: 'queued' }, { status: 'waiting_approval' }])
     }
     const webContents = { on: vi.fn(), removeListener: vi.fn(),
       mainFrame: { url: 'file:///goodbuddy/index.html' },
@@ -5178,26 +5163,20 @@ describe('registerIpcHandlers local conversation persistence', () => {
     args[49] = { setRestartPreparation }
     const dispose = registerIpcHandlers(...args as Parameters<typeof registerProductionIpcHandlers>)
     const prepare = setRestartPreparation.mock.calls[0]![0] as () => Promise<() => void>
-    webContents.send.mockImplementation((channel, requestId, reason) => {
+    webContents.send.mockImplementation((channel, requestId) => {
       if (channel === ipcChannels.appRendererPersistenceRequest) {
-        queueMicrotask(() => {
-          const acknowledge = electronMocks.handlers.get(ipcChannels.appRendererPersistenceComplete)
-          if (acknowledge) Reflect.apply(acknowledge, undefined, [event, requestId, reason === 'update' && mode === 'save-failed' ? 'disk full' : undefined])
-        })
+        electronMocks.handlers.get(ipcChannels.appRendererPersistenceComplete)?.(event, requestId)
       }
     })
-    if (mode !== 'not-ready') electronMocks.handlers.get(ipcChannels.appRendererPersistenceReady)?.(event)
+    if (mode === 'ready') electronMocks.handlers.get(ipcChannels.appRendererPersistenceReady)?.(event)
+    assistantDatabase.listTasks.mockClear()
+    const saves = () => webContents.send.mock.calls.filter(([channel]) => channel === ipcChannels.appRendererPersistenceRequest)
     try {
-      if (mode === 'saved') {
-        const resume = await prepare()
-        expect(window.setEnabled).toHaveBeenLastCalledWith(false)
-        expect(webContents.send).toHaveBeenCalledWith(ipcChannels.appRendererPersistenceRequest, expect.any(String), 'update')
-        resume()
-      } else {
-        await expect(prepare()).rejects.toThrow(mode === 'save-failed' ? 'disk full' : mode === 'busy' ? '任务' : '尚未准备')
-      }
-      expect(window.setEnabled).toHaveBeenLastCalledWith(true)
+      await prepare()
+      expect(assistantDatabase.listTasks).not.toHaveBeenCalled()
+      expect(saves()).toHaveLength(0)
     } finally { await dispose() }
+    expect(saves()).toEqual(mode === 'ready' ? [[ipcChannels.appRendererPersistenceRequest, expect.any(String)]] : [])
   })
 })
 
@@ -5379,6 +5358,7 @@ describe('registerIpcHandlers Runtime customization', () => {
       ipcChannels.runtimeCustomizationUpdate,
       ipcChannels.runtimeNativeSnapshot,
       ipcChannels.runtimeSettingsUpdate,
+      ipcChannels.agentRuntimeSettingsUpdate,
       ipcChannels.runtimeSettingsSelectWorkspace,
       ipcChannels.runtimeSettingsDetect,
       ipcChannels.runtimeSettingsSelectFile,
@@ -5388,7 +5368,7 @@ describe('registerIpcHandlers Runtime customization', () => {
     ]
     const registeredChannels = [...electronMocks.handlers.keys()]
     const settingsStart = registeredChannels.indexOf(settingsChannels[0]!)
-    expect(registeredChannels.slice(settingsStart - 1, settingsStart + 12)).toEqual([
+    expect(registeredChannels.slice(settingsStart - 1, settingsStart + 13)).toEqual([
       ipcChannels.agentCompactConversation,
       ...settingsChannels,
       ipcChannels.sshHostsGet
@@ -10764,8 +10744,45 @@ describe('registerIpcHandlers agent terminal state', () => {
       )
     )
 
-    expect(getEnabledBuiltinMcpServerIds).toHaveBeenCalledWith('model')
+    expect(getEnabledBuiltinMcpServerIds).toHaveBeenCalledWith('model', { remoteProject: false })
     expect(knowledgeGateway.grant).not.toHaveBeenCalled()
+    await harness.dispose()
+  })
+
+  it('asks for built-in MCP without desktop-bound servers in remote projects', async () => {
+    const runtime = {
+      runtimeId: 'model',
+      capability: 'chat',
+      supportsToolExecution: true,
+      supportsScopedDataTools: true,
+      async *run(request: { requestId: string }) {
+        yield { type: 'done' as const, requestId: request.requestId }
+      }
+    }
+    const getEnabledBuiltinMcpServerIds = vi.fn(async () => [])
+    const harness = createHarness(
+      runtime, undefined, undefined, false, { getRuntime: vi.fn(async () => runtime) }, undefined,
+      undefined, true, undefined, { getEnabledBuiltinMcpServerIds }
+    )
+    const projectId = '00000000-0000-4000-8000-000000000026'
+    harness.assistantDatabase.getProject.mockReturnValue({
+      id: projectId,
+      rootPath: '/srv/project',
+      executionSpace: { kind: 'ssh', hostId: '00000000-0000-4000-8000-000000000027', remoteRootPath: '/srv/project' }
+    })
+    const requestId = '00000000-0000-4000-8000-000000000028'
+
+    await harness.handler?.(trustedEvent(harness.webContents), {
+      requestId,
+      conversationId: 'remote-model',
+      projectId,
+      runtimeSelection: { provider: 'model' },
+      prompt: '读取笔记',
+      knowledgeLibraryIds: []
+    })
+    await vi.waitFor(() =>
+      expect(getEnabledBuiltinMcpServerIds).toHaveBeenCalledWith('model', { remoteProject: true })
+    )
     await harness.dispose()
   })
 

@@ -104,6 +104,7 @@ import { registerFeedbackIpcHandler } from './feedback/feedback-ipc'
 import { registerDeviceSharingIpc } from './device-sharing-ipc'
 import { OfficeService, registerOfficeIpc } from './office-service'
 import { WecomCliService } from './wecom/wecom-cli-service'
+import { resolveCuaDriverInstallation } from './computer-use/cua-driver'
 import { registerWecomIpc } from './wecom/wecom-ipc'
 import { FeishuToolService } from './feishu/feishu-tool-service'
 import { registerFeishuIpc } from './feishu/feishu-ipc'
@@ -132,6 +133,7 @@ import {
   applyLaunchEnvironmentPath
 } from './agent/process-environment'
 import { RuntimeInstallManager } from './marketplace/runtime-install-manager'
+import { extractRuntimeArchiveInWorker } from './marketplace/runtime-archive'
 import { registerMarketplaceRuntimeIpc } from './marketplace/marketplace-runtime-ipc'
 import { checkPiInstallation, type PiRuntimeOptions } from './agent/pi-runtime'
 import {
@@ -893,7 +895,15 @@ if (hasSingleInstanceLock) {
         : join(app.getAppPath(), 'resources', 'skills'),
       join(app.getPath('userData'), 'skills', 'imported'),
       secureCipher,
-      { getSavedModelProfiles: () => settingsStore.getSavedModelProfiles() }
+      {
+        getSavedModelProfiles: () => settingsStore.getSavedModelProfiles(),
+        // Built by build/cua-driver-resources.cjs; run it once in development.
+        computerUse: resolveCuaDriverInstallation({
+          appPath: app.getAppPath(),
+          resourcesPath: process.resourcesPath,
+          packaged: app.isPackaged
+        })
+      }
     )
     const channelSettingsStore = new ChannelSettingsStore(
       join(app.getPath('userData'), 'channel-settings.json'),
@@ -1132,9 +1142,11 @@ if (hasSingleInstanceLock) {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(ipcChannels.marketplaceRuntimeChanged, inventory)
       },
       // Pi ships with the installer (build/pi-resources.cjs); run that script once in development.
+      // DS Web ships as one archive (build/native-dsh-resources.cjs) extracted on first use.
       bundledRuntimesPath: app.isPackaged
         ? join(process.resourcesPath, 'runtimes')
-        : join(app.getAppPath(), '.runtime-resources', 'marketplace')
+        : join(app.getAppPath(), '.runtime-resources', 'marketplace'),
+      extractArchive: (job) => extractRuntimeArchiveInWorker(join(mainModuleDirectory, 'runtime-archive-worker.js'), job)
     })
     const piCapability: NonNullable<Parameters<typeof createAgentRuntime>[2]>['pi'] = {
       ...piHostLaunch,
@@ -1235,6 +1247,8 @@ if (hasSingleInstanceLock) {
     ): Promise<AgentRuntime> => {
       await localToolEnvironmentReady
       if (localToolEnvironmentFailed) throw localToolEnvironmentError
+      // Tools that operate this desktop stay out of remote projects.
+      const placement = { remoteProject: executionSpace?.kind === 'ssh' }
       const [
         skillContext,
         mcpServers,
@@ -1244,10 +1258,10 @@ if (hasSingleInstanceLock) {
       ] =
         await Promise.all([
           capabilityService.getRuntimeSkillContext(target),
-          capabilityService.getResolvedMcpServers(target),
+          capabilityService.getResolvedMcpServers(target, placement),
           target === 'model'
             ? capabilityService
-                .getEnabledBuiltinMcpServerIds(target)
+                .getEnabledBuiltinMcpServerIds(target, placement)
                 .then((enabledServers) =>
                   enabledServers.includes('builtin-browser')
                     ? capabilityService.getComputerCapabilityStatus(
@@ -1630,7 +1644,7 @@ if (hasSingleInstanceLock) {
       temporaryRoot: runtimeLaunchRoot,
       managedNodeDirectory: join(toolEnvironmentRoot, 'native-node-22.22.0'),
       npmCliPath: npmCliPaths.npmCliPath,
-      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+      acquireDshInstallation: app.isPackaged ? () => runtimeInstallManager.acquire('dsh') : undefined,
       openExternal: (url) => shell.openExternal(url),
       acquirePiInstallation: () => runtimeInstallManager.acquire('pi'),
       createGateway: () => new KnowledgeMcpGateway(startupKnowledgeService, {

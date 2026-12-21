@@ -33,6 +33,10 @@ import {
   createMcpToolName,
   isValidMcpToolName,
   listAllMcpTools,
+  MCP_IMAGE_MAX_BASE64_BYTES,
+  MCP_IMAGE_TOO_LARGE_MESSAGE,
+  MCP_RESULT_IMAGES_MAX_BASE64_BYTES,
+  MCP_RESULT_IMAGES_TOO_LARGE_MESSAGE,
   normalizeMcpToolSchema
 } from './mcp-tool-utils'
 import {
@@ -472,7 +476,14 @@ function parseMcpImage(
   if (
     typeof content.data !== 'string' ||
     content.data.length === 0 ||
-    content.data.length % 4 !== 0 ||
+    content.data.length % 4 !== 0
+  ) {
+    throw new Error('MCP 工具返回了无效的 base64 图片')
+  }
+  if (content.data.length > MCP_IMAGE_MAX_BASE64_BYTES) {
+    throw new Error(MCP_IMAGE_TOO_LARGE_MESSAGE)
+  }
+  if (
     !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(
       content.data
     )
@@ -482,10 +493,9 @@ function parseMcpImage(
   const decoded = Buffer.from(content.data, 'base64')
   if (
     decoded.length === 0 ||
-    decoded.length > MAX_TOOL_RESULT_BYTES ||
     decoded.toString('base64') !== content.data
   ) {
-    throw new Error('MCP 工具返回了无效或过大的 base64 图片')
+    throw new Error('MCP 工具返回了无效的 base64 图片')
   }
   const signatureMatches =
     mimeType === 'image/png'
@@ -609,23 +619,22 @@ function normalizeMcpResult(result: unknown): ModelToolResult {
   if (parts.length === 0) {
     return createTextToolResult('{}')
   }
-  let contextBytes = 0
-  let decodedImageBytes = 0
+  let textBytes = 0
+  let imageBytes = 0
   for (const part of parts) {
-    contextBytes += Buffer.byteLength(
-      part.type === 'text' ? part.text : part.data
-    )
-    if (part.type === 'image') {
-      decodedImageBytes += Buffer.from(part.data, 'base64').length
+    if (part.type === 'text') {
+      textBytes += Buffer.byteLength(part.text)
+    } else {
+      imageBytes += Buffer.byteLength(part.data)
     }
   }
-  if (
-    contextBytes > MAX_TOOL_RESULT_BYTES ||
-    decodedImageBytes > MAX_TOOL_RESULT_BYTES
-  ) {
+  if (textBytes > MAX_TOOL_RESULT_BYTES) {
     throw new Error('工具结果超过 256KB 安全限制')
   }
-  return { parts, contextBytes }
+  if (imageBytes > MCP_RESULT_IMAGES_MAX_BASE64_BYTES) {
+    throw new Error(MCP_RESULT_IMAGES_TOO_LARGE_MESSAGE)
+  }
+  return { parts, contextBytes: textBytes + imageBytes }
 }
 
 export class ModelToolProvider implements ModelToolProviderLike {
@@ -1065,6 +1074,7 @@ export class ModelToolProvider implements ModelToolProviderLike {
         displayName: `${server.name} / ${tool.name}`.slice(0, 200),
         description: [
           `MCP Server「${server.name}」提供的工具。`,
+          server.toolNotes?.[tool.name],
           tool.description
         ]
           .filter(Boolean)
@@ -1232,7 +1242,13 @@ export class ModelToolProvider implements ModelToolProviderLike {
       ? await this.knowledgeGateway.isStoryGraphAvailable(context.knowledgeCapabilityToken) : false
     const scopedTools = grantedTools.filter(tool => !tool.name.startsWith('story_graph_') || storyGraphAvailable)
     const imageTool = await imageToolDefinition(context.imageToolBinding)
-    const imageSaveTool = await imageSaveToolDefinition(context.imageToolBinding)
+    const localImageSaveTool = await imageSaveToolDefinition(context.imageToolBinding)
+    // Remote projects save into the remote workspace, which needs Desktop to read the bytes.
+    const imageSaveTool = localImageSaveTool && this.programming.remoteTools
+      ? context.imageToolBinding?.readForSave
+        ? { ...localImageSaveTool, description: this.programming.remoteTools.describeImageSave(localImageSaveTool.description) }
+        : undefined
+      : localImageSaveTool
     const webTools = this.webSearchEnabled
       ? this.getWebSearchDefinitions()
       : []
@@ -1477,8 +1493,17 @@ export class ModelToolProvider implements ModelToolProviderLike {
       return createTextToolResult(JSON.stringify(await context.imageToolBinding.call(argumentsValue, context.toolCallId, signal)))
     }
     if (name === 'save_image') {
-      if (!context.imageToolBinding?.save) throw new Error('Image save capability is unavailable')
-      return createTextToolResult(JSON.stringify(await context.imageToolBinding.save(argumentsValue, signal)))
+      const binding = context.imageToolBinding
+      if (this.programming.remoteTools) {
+        const readForSave = binding?.readForSave
+        if (!readForSave) throw new Error('Image save capability is unavailable')
+        const artifactId = imageSaveToolInputSchema.parse(argumentsValue).artifactId
+        return createTextToolResult(JSON.stringify(await this.programming.remoteTools.saveImage(
+          argumentsValue, (mimeType) => readForSave(artifactId, mimeType), signal
+        )))
+      }
+      if (!binding?.save) throw new Error('Image save capability is unavailable')
+      return createTextToolResult(JSON.stringify(await binding.save(argumentsValue, signal)))
     }
     if (name === 'knowledge_read') {
       if (!this.knowledgeGateway || !context.knowledgeCapabilityToken) throw new Error('知识库读取授权不可用')
@@ -2111,5 +2136,6 @@ function emitDirectModelSubagentUsage(
   })
 }
 import { imageSaveToolDefinition, imageToolDefinition, type ImageToolBinding } from './image-tool-binding'
+import { imageSaveToolInputSchema } from '../../shared/image-generation-contracts'
 import { isWecomTool } from '../../shared/wecom-tools'
 import { isFeishuTool } from '../../shared/feishu-tools'

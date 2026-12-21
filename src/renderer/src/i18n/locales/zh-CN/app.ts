@@ -69,16 +69,39 @@ export const app = {
   applications: {
     menuLabel: '应用',
     alwaysShown: '始终显示', optional: '可选',
-    manage: '管理应用',
+    manage: '管理应用与工具',
     title: '应用中心', description: '管理内置应用、连接器、Skills、MCP 和可选 Runtime。',
     tabs: { ariaLabel: '应用中心分类', builtin: '内置应用', connectors: '连接器', skills: 'Skills', mcp: 'MCP', runtimes: 'Runtime' },
     tabDescriptions: {
       skills: '导入、启用 Skills，并把它们分配给各个 Runtime。',
       mcp: '管理内置 MCP、直连模型工具、自定义 MCP Server 和电脑控制能力。',
-      runtimes: '按需安装不随安装包提供的 Runtime。安装后可在对话的 Runtime 选择中使用。',
+      runtimes: '选择默认 Runtime，设置每个 Runtime 使用的模型和程序，并按需安装可选 Runtime。',
+    },
+    runtimes: {
+      builtinGroup: '内置 Runtime',
+      installedGroup: '已安装 Runtime',
+      availableGroup: '可安装 Runtime',
+      unknownGroup: '可选 Runtime（安装状态未知）',
+      default: '默认',
+      defaultDescription: '新对话和未单独设置的项目使用此 Runtime。',
+      defaultSaved: '默认 Runtime 已改为 {{name}}',
+      detecting: '正在检测版本…',
+      notReady: '尚未就绪',
+      versionUnknown: '版本未知',
+      sources: {
+        bundled: '随 GoodBuddy 安装',
+        configured: '自定义程序',
+        automatic: '系统中已安装'
+      },
+      descriptions: {
+        model: 'GoodBuddy 直接调用模型连接，使用平台内置工具。',
+        opencode: '随 GoodBuddy 内置的 OpenCode，支持子代理、问答和待办清单。',
+        continue: '随 GoodBuddy 内置的 Continue CLI。',
+        'deepseek-harness': '开发者预览，可使用 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 连接。',
+        pi: '轻量的编码 Agent，在本机运行，使用 GoodBuddy 的模型连接。'
+      }
     },
     marketplaceRuntimes: {
-      listLabel: '可选 Runtime',
       pi: {
         description: '轻量的编码 Agent，在本机运行，使用 GoodBuddy 的模型连接、Skills 和 MCP。不提供待办清单、子代理和结构化提问。'
       },
@@ -113,6 +136,7 @@ export const app = {
       exportPackage: '导出离线包',
       inUse: '正在使用',
       errorPrefix: '上次操作失败：',
+      inventoryUnavailable: '无法读取安装状态，暂时不能安装或导入。',
       notifications: {
         installed: '{{name}} 已安装',
         uninstalled: '{{name}} 已卸载',
@@ -390,7 +414,7 @@ export const app = {
     directModels: '直连模型',
     defaultDirect: '直连 · 跟随全局默认模型',
     deepseekHarnessGroup:
-      'DeepSeek Harness（开发者预览 · OpenAI 兼容）',
+      'DeepSeek Harness（开发者预览）',
     manage: '管理 Runtime 和模型连接',
     errors: {
       readStatus: 'Agent Runtime 状态读取失败',
@@ -440,7 +464,7 @@ export const app = {
     unavailableSuffix: '（缺少 API Key）',
     conversationOnly: '仅对本会话生效',
     resetToProject: '恢复为项目默认',
-    manage: '管理模型连接…',
+    manage: 'Runtime 设置…',
     menuLabel: '执行方式和模型',
     providerListLabel: '执行方式',
     modelListLabel: '模型',
@@ -529,13 +553,15 @@ export const app = {
       completed:
         '已压缩较早对话 · ≈{{before}} → ≈{{after}}',
       completedBeforeOnly: '已压缩较早对话 · ≈{{before}} → 下次调用后更新',
+      completedWithSummary: '已压缩较早对话 · ≈{{before}} → 摘要 ≈{{summary}}',
       completedWithoutTokens: '已压缩较早对话',
       failed: '较早对话压缩失败',
       agentCompressing: '正在整理 Agent 执行上下文…',
       agentCompleted:
         'Agent 执行期间已压缩上下文 {{count}} 次 · ≈{{before}} → ≈{{after}}',
       agentCompletedWithoutTokens: 'Agent 执行期间已压缩上下文 {{count}} 次',
-      agentFailed: 'Agent 执行上下文压缩失败'
+      agentFailed: 'Agent 执行上下文压缩失败',
+      nativeSuffix: '（{{runtime}} 自带压缩）'
     },
     sources: '来源：{{sources}}',
     persona: { caption: 'AI 分身', userChip: '由数字分身「{{name}}」直接回答', waiting: '正在等待分身回答…' },

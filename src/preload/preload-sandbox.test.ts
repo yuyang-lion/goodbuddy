@@ -18,17 +18,17 @@ describe('sandboxed preload', () => {
     expect(api.platform).toBe(process.platform)
   })
 
-  it('distinguishes failed update persistence from a successful acknowledgement', async () => {
+  it('reports failed quit persistence in the acknowledgement', async () => {
     await import('./index')
     const api = electron.contextBridge.exposeInMainWorld.mock.calls[0]![1] as DesktopApi
     const listener = vi.fn(async () => { throw new Error('disk full') })
     const unsubscribe = api.app.onBeforeQuit(listener)
     const [, handler] = electron.ipcRenderer.on.mock.calls.at(-1)!
-    handler({}, 'request-id', 'update')
+    handler({}, 'request-id')
     await vi.waitFor(() => expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith(
       ipcChannels.appRendererPersistenceComplete, 'request-id', 'disk full'
     ))
-    expect(listener).toHaveBeenCalledWith('update')
+    expect(listener).toHaveBeenCalledWith()
     unsubscribe()
     electron.ipcRenderer.invoke.mockClear()
     electron.ipcRenderer.removeListener.mockClear()
@@ -182,7 +182,7 @@ describe('sandboxed preload', () => {
       join(process.cwd(), 'src', 'preload', 'index.ts'),
       'utf8'
     )
-    expect(source).toContain('setComputerCapabilityEnabled:')
+    expect(source).not.toContain('setComputerCapabilityEnabled:')
     expect(source).toContain('diagnoseComputerCapability:')
     expect(source).toContain('createBrowserProfile:')
     expect(source).toContain('renameBrowserProfile:')

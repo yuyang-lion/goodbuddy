@@ -57,13 +57,6 @@ export const settings = {
       description:
         'Configure parsing workflows, page limits, and timeouts for chat attachments and knowledge imports'
     },
-    runtime: {
-      label: 'Agent Runtime',
-      navigationDescription:
-        'Configure Agent Runtimes, the default workspace, and native capabilities',
-      description:
-        'Configure Agent Runtimes, model sources, and native capabilities'
-    },
     toolEnvironment: {
       label: 'Tool execution environment',
       navigationDescription: 'Node.js, Python, and pip',
@@ -358,7 +351,7 @@ export const settings = {
       recommendation:
         'Following the GoodBuddy model is recommended. Use OpenCode configuration only when you need its native models, plugins, or MCP configuration.',
       advancedDescription:
-        'Most users do not need to change these options. Use them to switch model sources, reuse Runtime-owned configuration, or override the bundled program and service.',
+        'Most users do not need to change these options. Use them to set a Runtime-owned configuration file or override the bundled program and service.',
       followDescription:
         'Generates a secure runtime configuration automatically, with no Runtime configuration file to maintain.',
       ownDescription:
@@ -378,7 +371,7 @@ export const settings = {
       recommendation:
         'Following the GoodBuddy model is recommended. Use Continue configuration only when you need its native models, rules, or MCP configuration.',
       advancedDescription:
-        'Most users do not need to change these options. Use them to switch model sources, reuse Runtime-owned configuration, or override the bundled program.',
+        'Most users do not need to change these options. Use them to set a Runtime-owned configuration file or override the bundled program.',
       followDescription:
         'Generates a secure temporary runtime configuration and deletes it when the task ends.',
       ownDescription:
@@ -389,10 +382,30 @@ export const settings = {
       missingConfigWarning:
         'Continue remains unavailable without a configuration file and will not load a remote default model anonymously.'
     },
+    model: {
+      title: 'Direct model',
+      description: 'GoodBuddy calls the model connection directly',
+      runtime: 'GoodBuddy direct',
+      recommendation:
+        'The direct model has no separate Runtime program. Manage models and credentials in Settings → Model connections, and context compression in Settings → Context control.'
+    },
+    pi: {
+      title: 'Pi',
+      description: 'Local coding agent · uses GoodBuddy model connections',
+      recommendation:
+        'Pi only uses GoodBuddy model connections and does not read your own ~/.pi configuration. It follows the recommended connection unless you pin one.',
+      connectionDescription:
+        'Supports OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages connections.',
+      terminalNote:
+        '“Open in terminal” needs a standard Node.js 22.19 or newer from the local tool environment; check it in Settings → Tool environment.',
+      unsupportedNote:
+        'Pi has no todo list, subagents, or structured questions, and does not run projects on remote Hosts.'
+    },
+    manageModelConnections: 'Manage model connections',
     deepseekHarness: {
       selectorLabel: 'DeepSeek Harness (Preview)',
       title: 'DeepSeek Harness',
-      previewDescription: 'Developer preview · OpenAI-compatible',
+      previewDescription: 'Developer preview · OpenAI / Anthropic protocols',
       description:
         'GoodBuddy maintains the fixed Host and control protocol internally and uses pinned Harness libraries underneath. The Runtime can use enabled tools and DSH plugin capabilities. Cancellation and workspace boundaries remain in place.',
       platformSource: 'Administrator environment, then GoodBuddy fallback',
@@ -408,11 +421,12 @@ export const settings = {
         'Draft compatible candidate (not saved): {{name}} · {{model}}. Saving resolves the source again against the administrator environment.',
       platformDraftNoFallback:
         'The unsaved draft has no compatible fallback connection.',
-      connection: 'OpenAI-compatible model connection',
-      connectionPlaceholder:
-        'Automatically select a compatible model connection',
-      connectionDescription:
-        'Administrator environment first uses the deployment’s complete model URL, model name, and API key; otherwise it uses the compatible GoodBuddy default, then the first compatible connection. Follow the global default model skips the administrator preset; a named connection stays pinned. Connections must use OpenAI Chat Completions with API-key authentication. This does not load Harness user profiles or configuration files.',
+      followDescription:
+        'Uses the GoodBuddy model connection selected below and ignores the administrator preset.',
+      ownDescription:
+        'Uses the deployment’s complete model URL, model name, and API key first; without a complete preset it falls back to the compatible GoodBuddy default, then the first compatible connection.',
+      connectionNote:
+        'Connections must use API-key authentication over OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages. Harness user profiles and configuration files are not loaded.',
       advancedDescription:
         'This Runtime always uses GoodBuddy’s bundled, version-pinned Host and does not load user profiles or custom Hosts. GoodBuddy manages enabled marketplace plugins and loads them with the Host.',
       marketplace: {
@@ -1083,7 +1097,7 @@ export const settings = {
   contextControl: {
     enabled: 'Automatically compress earlier conversation',
     enabledDescription:
-      'Applies only to direct text models. GoodBuddy generates a summary at the threshold without deleting the original chat history.',
+      'At the threshold GoodBuddy summarizes direct text model conversations, and OpenCode and Pi run their own compaction. The original chat history is not deleted.',
     usageNotice: 'Generating a summary uses additional model tokens.',
     triggerTokens: 'Compression threshold',
     triggerTokensDescription:

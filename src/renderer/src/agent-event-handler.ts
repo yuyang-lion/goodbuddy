@@ -8,6 +8,7 @@ import type {
   ConversationMessageBlock,
 } from "../../shared/assistant-contracts";
 import type { RuntimeConversationCompactResult } from "../../shared/runtime-customization-contracts";
+import type { AgentRuntimeProvider } from "../../shared/runtime-selection-contracts";
 import {
   buildConversationSummaryHistory,
   estimatedContextRequestOverheadTokens,
@@ -16,6 +17,7 @@ import {
 } from "../../shared/context-window";
 import type { Conversation } from "./chat-conversation";
 import { appendConversationQuestionBlock } from "../../shared/conversation-question-blocks";
+import { placeConversationCompressionBlock } from "../../shared/conversation-compression-blocks";
 import { knowledgeReferenceKey } from "../../shared/knowledge-reference";
 import type { ActivityRecord, ActivityStore } from "./activity-store";
 import type { Message, SubagentActivity, ToolActivity } from "./ChatTimeline";
@@ -88,10 +90,10 @@ export const fillPendingCompressionAfter = (
       return conversation;
     }
     const messages = [...conversation.messages];
-    messages[index] = withContextCompressionMarker(message, {
-      ...marker,
-      estimatedAfterTokens: metrics.contextTokens,
-    });
+    // The full size replaces the summary-only figure.
+    const completed = { ...marker, estimatedAfterTokens: metrics.contextTokens };
+    delete completed.summaryTokens;
+    messages[index] = withContextCompressionMarker(message, completed);
     return { ...conversation, messages };
   }
   return conversation;
@@ -111,10 +113,16 @@ export const applyManualCompaction = (
     previousState?: ConversationContextCompressionState;
     result: RuntimeConversationCompactResult;
     runtimeSelectionKey: string;
+    /** The Runtime that handled the request; named on the divider for native compaction. */
+    provider?: AgentRuntimeProvider;
   },
 ): Conversation => {
   const { history, previousState, result } = input;
   const state = result.contextCompressionState;
+  const nativeRuntime =
+    !state && input.provider && input.provider !== "model"
+      ? input.provider
+      : undefined;
   const estimate = (
     summary: ConversationContextCompressionState | undefined,
   ): number =>
@@ -145,14 +153,21 @@ export const applyManualCompaction = (
   const messages = result.compacted
     ? conversation.messages.map((message) =>
         message.id === markerMessageId
-          ? withContextCompressionMarker(message, {
-              state: "completed",
-              scope: "conversation",
-              estimatedBeforeTokens: beforeTokens,
-              ...(afterTokens === undefined
-                ? {}
-                : { estimatedAfterTokens: afterTokens }),
-            })
+          ? {
+              ...withContextCompressionMarker(message, {
+                state: "completed",
+                scope: "conversation",
+                estimatedBeforeTokens: beforeTokens,
+                ...(afterTokens === undefined
+                  ? result.summaryTokens === undefined
+                    ? {}
+                    : { summaryTokens: result.summaryTokens }
+                  : { estimatedAfterTokens: afterTokens }),
+                ...(nativeRuntime ? { nativeRuntime } : {}),
+              }),
+              // Compacted after the whole reply.
+              blocks: placeConversationCompressionBlock(message.blocks, "conversation", "start"),
+            }
           : message,
       )
     : conversation.messages;
@@ -547,10 +562,19 @@ export function handleAgentEvent(event: AgentEvent, deps: AgentEventDependencies
       estimatedBeforeTokens: event.estimatedBeforeTokens,
       estimatedAfterTokens: event.estimatedAfterTokens,
       compressionCount: event.compressionCount,
+      ...(event.estimatedAfterTokens === undefined && event.summaryTokens !== undefined
+        ? { summaryTokens: event.summaryTokens }
+        : {}),
+      ...(event.nativeRuntime ? { nativeRuntime: event.nativeRuntime } : {}),
     };
-    updateMessage(run.conversationId, run.messageId, (message) =>
-      withContextCompressionMarker(message, marker),
-    );
+    updateMessage(run.conversationId, run.messageId, (message) => ({
+      ...withContextCompressionMarker(message, marker),
+      blocks: placeConversationCompressionBlock(
+        message.blocks,
+        scope,
+        event.state === "started" ? "start" : "settle",
+      ),
+    }));
     if (
       conversationScoped &&
       event.state === "completed" &&

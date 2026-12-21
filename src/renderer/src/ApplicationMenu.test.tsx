@@ -10,17 +10,34 @@ const settings = applicationSettingsSchema.parse({
   localToolEnvironment: defaultLocalToolEnvironmentSettings,
   conversationHtmlRenderingEnabled: true, remoteProjectsEnabled: false,
 })
-function Harness({ value = settings, pending = false, error, onOpen = vi.fn(), onManage = vi.fn(), onRetry = vi.fn() }: {
+function Harness({ value = settings, pending = false, error, onOpen = vi.fn(), onManage = vi.fn(), onSettings, onRetry = vi.fn() }: {
   value?: ApplicationSettings | null; pending?: boolean; error?: string
-  onOpen?: (id: string) => void; onManage?: () => void; onRetry?: () => void
+  onOpen?: (id: string) => void; onManage?: () => void; onSettings?: () => void; onRetry?: () => void
 }): React.JSX.Element {
   const anchorRef = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   return <><button ref={anchorRef} onClick={() => setOpen(!open)}>Launcher</button><button>Outside</button>
     {open && <ApplicationMenu anchorRef={anchorRef} settings={value ?? undefined} pending={pending} error={error}
-      onClose={() => setOpen(false)} onOpen={onOpen} onManage={onManage} onRetry={onRetry} />}</>
+      onClose={() => setOpen(false)} onOpen={onOpen} onManage={onManage} onSettings={onSettings} onRetry={onRetry} />}</>
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('offers an app settings shortcut beside Manage Apps', () => {
+  const onManage = vi.fn()
+  const onSettings = vi.fn()
+  render(<Harness onManage={onManage} onSettings={onSettings} />)
+  const trigger = screen.getByText('Launcher')
+  fireEvent.click(trigger)
+  const gear = screen.getByRole('menuitem', { name: '应用设置' })
+  expect(gear.parentElement).toBe(screen.getByRole('menuitem', { name: '管理应用与工具' }).parentElement)
+  fireEvent.keyDown(document.activeElement!, { key: 'End' })
+  expect(gear).toHaveFocus()
+  fireEvent.click(gear)
+  expect(onSettings).toHaveBeenCalledOnce()
+  expect(onManage).not.toHaveBeenCalled()
+  expect(trigger).toHaveFocus()
+  expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+})
 
 it('only shows device sharing when explicitly enabled and removes it on disable', () => {
   const onOpen = vi.fn()
@@ -51,9 +68,9 @@ it('lists apps in the fixed order, filtered by enablement only and ignoring a sa
   const onOpen = vi.fn()
   const { rerender } = render(<Harness value={value} onOpen={onOpen} />)
   fireEvent.click(screen.getByText('Launcher'))
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['魔法笔记', '知识库', '监督者', '主机管理', '本机推理监控', '管理应用'])
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['魔法笔记', '知识库', '监督者', '主机管理', '本机推理监控', '管理应用与工具'])
   rerender(<Harness value={{ ...value, magicNotesEnabled: false }} onOpen={onOpen} />)
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['知识库', '监督者', '主机管理', '本机推理监控', '管理应用'])
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['知识库', '监督者', '主机管理', '本机推理监控', '管理应用与工具'])
   fireEvent.click(screen.getByRole('menuitem', { name: '本机推理监控' }))
   expect(onOpen).toHaveBeenCalledWith('local-inference')
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
@@ -108,7 +125,7 @@ it('supports arrow, Home, End, Escape, outside focus and pointer dismissal and m
   fireEvent.pointerDown(screen.getByText('Outside'))
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   fireEvent.click(trigger)
-  fireEvent.click(screen.getByRole('menuitem', { name: '管理应用' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '管理应用与工具' }))
   expect(onManage).toHaveBeenCalledOnce()
   expect(trigger).toHaveFocus()
 })

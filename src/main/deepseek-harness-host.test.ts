@@ -1,3 +1,4 @@
+import { bundledDeepSeekHarnessVersion } from './agent/bundled-runtimes'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   createBoundedNdJsonStream,
@@ -34,12 +35,14 @@ describe('controlled DeepSeek Harness host', () => {
         api: 'openai-completions',
         provider: 'goodbuddy',
         model: 'deepseek-test',
-        harnessVersion: '0.2.1-rc.2',
+        harnessVersion: bundledDeepSeekHarnessVersion,
         credentialRefs: ['GOODBUDDY_API_KEY'],
         dshHome: 'C:\\controlled-dsh-home',
         skillPackages: []
       })
-    ).rejects.toThrow('HTTP or HTTPS OpenAI-compatible')
+    ).rejects.toThrow(
+      'HTTP or HTTPS OpenAI Chat Completions, OpenAI Responses or Anthropic Messages endpoint'
+    )
   })
 
   it('suppresses console payloads instead of contaminating stdout', () => {
@@ -83,7 +86,7 @@ describe('controlled DeepSeek Harness host', () => {
       provider: 'goodbuddy',
       model: 'qwen-plus',
       supportsImageInput: true,
-      harnessVersion: '0.2.1-rc.2',
+      harnessVersion: bundledDeepSeekHarnessVersion,
       credentialRefs: ['GOODBUDDY_API_KEY'],
       skillPackages: [],
       stream: {
@@ -150,7 +153,7 @@ describe('controlled DeepSeek Harness host', () => {
       api: 'openai-completions',
       provider: 'goodbuddy',
       model: 'deepseek-test',
-      harnessVersion: '0.2.1-rc.2',
+      harnessVersion: bundledDeepSeekHarnessVersion,
       credentialRefs: ['GOODBUDDY_API_KEY'],
       skillPackages: [],
       stream: {
@@ -188,7 +191,7 @@ describe('controlled DeepSeek Harness host', () => {
       api: 'openai-completions',
       provider: 'goodbuddy',
       model: 'deepseek-test',
-      harnessVersion: '0.2.1-rc.2',
+      harnessVersion: bundledDeepSeekHarnessVersion,
       credentialRefs: ['GOODBUDDY_API_KEY'],
       skillPackages: [],
       extensionPackages: [
@@ -244,7 +247,7 @@ describe('controlled DeepSeek Harness host', () => {
       api: 'openai-completions',
       provider: 'goodbuddy',
       model: 'deepseek-test',
-      harnessVersion: '0.2.1-rc.2',
+      harnessVersion: bundledDeepSeekHarnessVersion,
       credentialRefs: ['GOODBUDDY_API_KEY'],
       skillPackages: [
         { id: 'web-3d-game', directory: skillDirectory }
@@ -263,11 +266,13 @@ describe('controlled DeepSeek Harness host', () => {
           isolate: ['skills', 'tools']
         })
         createdContext = agentContext
+        // DSH 0.3 builds Sessions from Session data instead of `sessions.create`.
+        const data = await host.context.sessionData.create(options.sessionId, {
+          cwd: options.meta?.cwd ?? root
+        })
         const agent = {
           options: options.agentOptions ?? {},
-          session: host.context.sessions.create(options.sessionId, {
-            meta: { cwd: options.meta?.cwd ?? root }
-          }),
+          session: host.context.sessions.prepare(data, { mode: 'create' }),
           ctx: agentContext,
           cancel: vi.fn()
         }
@@ -307,7 +312,7 @@ describe('controlled DeepSeek Harness host', () => {
     ).toEqual(['web-3d-game'])
     expect(
       createdContext!.tools
-        .schemas(createdAgent)
+        .getAll(createdAgent)
         .map((tool) => tool.name)
     ).toContain('skill')
     const loadedSkill = await createdContext!.tools.execute({

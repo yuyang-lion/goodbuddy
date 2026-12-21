@@ -150,10 +150,10 @@ it('measures native manual compaction from the current context and fills the siz
   }
   const compacted = applyManualCompaction(conversation, {
     history: [], runtimeSelectionKey: 'opencode',
-    result: { provider: 'opencode', strategy: 'native', compacted: true, detail: 'Done', contextTokensBefore: 17_500 }
+    result: { provider: 'opencode', strategy: 'native', compacted: true, detail: 'Done', contextTokensBefore: 17_500, summaryTokens: 5_200 }
   })
   expect(compacted.messages[0]!.contextCompressions).toEqual([
-    { state: 'completed', scope: 'conversation', estimatedBeforeTokens: 31_000 }
+    { state: 'completed', scope: 'conversation', estimatedBeforeTokens: 31_000, summaryTokens: 5_200 }
   ])
   // The pre-compaction size is stale until the next call reports the real one.
   expect(compacted.contextMetrics).toBeUndefined()
@@ -165,4 +165,50 @@ it('measures native manual compaction from the current context and fills the siz
     { state: 'completed', scope: 'conversation', estimatedBeforeTokens: 31_000, estimatedAfterTokens: 12_000 }
   ])
   expect(fillPendingCompressionAfter(filled, { contextTokens: 15_000, source: 'provider' })).toBe(filled)
+})
+
+it('places the compression divider between the output before and after it, and keeps it there when it completes', () => {
+  const conversationId = crypto.randomUUID(), messageId = crypto.randomUUID(), requestId = crypto.randomUUID()
+  const liveMessages = createLiveMessageStore()
+  const store = createConversationStore([{ id: conversationId, title: 'Compression', updatedAt: 0, messages: [
+    { id: messageId, role: 'assistant', content: '', state: 'streaming', createdAt: 0, blocks: [] }
+  ] }], liveMessages)
+  const deps: AgentEventDependencies = {
+    activeRuns: { current: new Map([[requestId, { conversationId, messageId, runtimeSelectionKey: 'model' }]]) },
+    activeConversationIdRef: { current: conversationId }, activeProjectIdRef: { current: '' },
+    hydratingArtifactIds: { current: new Set() }, requestPersistenceFlush: vi.fn(),
+    tRef: { current: ((key: string) => key) as AgentEventDependencies['tRef']['current'] },
+    conversationStore: store, liveMessages, setConversations: store.set,
+    taskStore: createTaskStore(), activityStore: createActivityStore(), setUnreadConversationIds: vi.fn(),
+    notify: vi.fn(), updateMessage: (id, mid, update) => store.set(current => current.map(conversation =>
+      conversation.id === id ? { ...conversation, messages: conversation.messages.map(message => message.id === mid ? update(message) : message) } : conversation)),
+    recordActivity: vi.fn(), loadWorkspaceChanges: vi.fn(), markConversationCompleted: vi.fn(),
+    setConversationActivity: vi.fn(), releaseConversationQueueAfterRun: vi.fn()
+  }
+  const compression = (state: 'started' | 'completed') => handleAgentEvent({
+    requestId, type: 'context-compression', scope: 'agent-run', state, estimatedBeforeTokens: 24_000,
+    effectiveTriggerTokens: 20_000, recentRawTokens: 4_000,
+    ...(state === 'completed' ? { estimatedAfterTokens: 11_000 } : {})
+  }, deps)
+  handleAgentEvent({ requestId, type: 'text', delta: 'Before.' }, deps)
+  compression('started')
+  handleAgentEvent({ requestId, type: 'text', delta: 'After.' }, deps)
+  compression('completed')
+  const message = liveMessages.resolve(store.getState()[0]!.messages[0]!)
+  expect(message.blocks?.map(block => block.type === 'text' ? block.content : block.type))
+    .toEqual(['Before.', 'compression', 'After.'])
+  expect(conversationMessageSchema.parse(toConversationMessage(message)).blocks?.[1])
+    .toMatchObject({ type: 'compression', scope: 'agent-run' })
+})
+
+it('places a manual compaction divider after the whole reply', () => {
+  const conversation: Conversation = { id: 'conversation', title: 'Manual', updatedAt: 0, messages: [
+    { id: 'reply', role: 'assistant', content: 'Answer', state: 'complete', createdAt: 1,
+      blocks: [{ id: 'text', type: 'text', content: 'Answer' }] }
+  ] }
+  const next = applyManualCompaction(conversation, {
+    history: [], runtimeSelectionKey: 'opencode',
+    result: { provider: 'opencode', strategy: 'native', compacted: true, detail: 'Done', contextTokensBefore: 134 }
+  })
+  expect(next.messages[0]!.blocks?.map(block => block.type)).toEqual(['text', 'compression'])
 })

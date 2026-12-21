@@ -66,7 +66,7 @@ export const integrations = {
       missingProfile: 'The previous direct model no longer exists',
       noTextModels: 'No text models are available',
       deepseekHarnessOption:
-        'DeepSeek Harness (Preview · OpenAI-compatible)',
+        'DeepSeek Harness (Preview)',
       missingSelection:
         'The selected direct model no longer exists. Choose another model.',
       imageOnlySelection:
@@ -420,9 +420,7 @@ export const integrations = {
       diagnostics: 'Capability diagnostics failed',
       test: 'MCP connection test failed',
       unsupportedBuiltinBrowser:
-        'The built-in browser is unavailable in this version',
-      unsupportedComputerControl:
-        'Computer control capabilities are unavailable in this version'
+        'The built-in browser is unavailable in this version'
     },
     addServer: 'Add server',
     sectionAriaLabel: 'MCP configuration',
@@ -434,16 +432,9 @@ export const integrations = {
       custom: 'Custom MCP'
     },
     customNotice:
-      'Once enabled and assigned, this server’s tools are available to the selected Runtime. Custom MCP can be assigned to direct models, GoodBuddy-managed OpenCode, Continue Agent, or DeepSeek Harness. New servers target direct models by default. Servers and their tools run with the current user’s permissions, so add only trusted services. GoodBuddy keeps server addresses, commands, and credentials in the main process and encrypts remote access tokens in secure system storage. stdio servers start in a restricted environment without desktop session variables; use diagnosed built-in capabilities for computer control.',
+      'Once enabled and assigned, this server’s tools are available to the selected Runtime. Custom MCP can be assigned to direct models, GoodBuddy-managed OpenCode, Continue Agent, or DeepSeek Harness. New servers target direct models by default. Servers and their tools run with the current user’s permissions, so add only trusted services. GoodBuddy keeps server addresses, commands, and credentials in the main process and encrypts remote access tokens in secure system storage. To operate this computer’s desktop, use the built-in Computer Use under Computer control.',
     computer: {
       title: 'Computer control capabilities',
-      supported: 'Supported on this device',
-      unsupported: 'Not supported on this device',
-      enable: 'Enable this capability',
-      enabled: 'Enabled',
-      disabled: 'Disabled',
-      enableAriaLabel: 'Enable {{name}}',
-      diagnoseAriaLabel: 'Diagnose {{name}}',
       diagnosing: 'Diagnosing…',
       diagnose: 'Run diagnostics',
       result: 'Diagnostic result: {{status}}',
@@ -451,6 +442,23 @@ export const integrations = {
     },
     profiles: {
       count: '{{count}}'
+    },
+    location: {
+      helpLabel: 'About run locations',
+      intro: 'The label next to each name shows which machine the tool runs on.',
+      local: {
+        label: 'This computer',
+        description: 'Runs on this computer and uses its apps, browser, desktop or files. Not provided in remote projects, so a remote conversation cannot operate this computer.'
+      },
+      anywhere: {
+        label: 'Remote-ready',
+        description: 'Runs in GoodBuddy Desktop and only touches GoodBuddy data or cloud services, whichever host holds the project.'
+      },
+      project: {
+        label: 'Project host',
+        description: 'Runs on the host that holds the project; for a remote project, that is the remote host.'
+      },
+      customRule: 'Custom MCP is classified by transport: stdio counts as this computer; HTTP/SSE counts as remote-ready unless its address points to localhost or 127.0.0.1.'
     },
     builtin: {
       title: 'Built-in GoodBuddy MCP',
@@ -482,6 +490,11 @@ export const integrations = {
       collapseGroup: 'Collapse tool group {{name}}',
       expandGroup: 'Expand tool group {{name}}',
       summary: 'Built-in GoodBuddy capability for direct models'
+    },
+    computerUse: {
+      unavailable: 'This installation does not include Cua Driver, or this platform is not supported',
+      risk: 'When enabled, assigned Runtimes can view and operate apps, windows and the clipboard on this computer without asking before each call. Enable it only when you trust the current model and task. On macOS, grant GoodBuddy Accessibility and Screen Recording in System Settings.',
+      browserNote: 'Use the built-in browser for web lookups and tasks. The browser tools in Computer Use control Chrome or Edge on this computer and suit tasks that need local apps or a real browser. Both can be on at once; models are told to prefer the built-in browser.'
     },
     browser: {
       title: 'Built-in browser',

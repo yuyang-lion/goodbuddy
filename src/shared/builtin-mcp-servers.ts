@@ -11,6 +11,8 @@ import { goodbuddyConfigTools } from './goodbuddy-config-tools'
 import { builtinModelTools } from './builtin-model-tools'
 import { obsidianScopedDataTools } from './obsidian-tools'
 import { storyGraphTools } from './story-graph-tools'
+import { computerUseToolCatalog } from './computer-use-tools'
+import type { ToolLocation } from './tool-location'
 
 export type BuiltinMcpServerSummary = {
   id: BuiltinMcpServerId
@@ -24,6 +26,8 @@ export type BuiltinMcpServerSummary = {
   supportedAssignments: readonly RuntimeTarget[]
   access: 'read' | 'mixed'
   authorization: 'conversation-scoped'
+  /** Where the server runs; see ToolLocation. */
+  location: Exclude<ToolLocation, 'project'>
   requiresFeature?: 'magic-notes'
   computerCapabilityId?: 'host-browser-control'
 }
@@ -36,7 +40,8 @@ export const builtinMcpServers = [
     tools: storyGraphTools.map(({ name, summary, access }) => ({ name, description: summary, access })),
     supportedAssignments: ['model', 'opencode', 'continue', 'deepseek-harness', 'pi'],
     access: 'read',
-    authorization: 'conversation-scoped'
+    authorization: 'conversation-scoped',
+    location: 'anywhere'
   },
   {
     id: 'obsidian',
@@ -49,7 +54,8 @@ export const builtinMcpServers = [
     })),
     supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
     access: 'mixed',
-    authorization: 'conversation-scoped'
+    authorization: 'conversation-scoped',
+    location: 'local'
   },
   {
     id: 'knowledge-base',
@@ -63,7 +69,8 @@ export const builtinMcpServers = [
     })),
     supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
     access: 'read',
-    authorization: 'conversation-scoped'
+    authorization: 'conversation-scoped',
+    location: 'anywhere'
   },
   {
     id: 'magic-notes',
@@ -78,6 +85,7 @@ export const builtinMcpServers = [
     supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
     access: 'mixed',
     authorization: 'conversation-scoped',
+    location: 'anywhere',
     requiresFeature: 'magic-notes'
   },
   {
@@ -92,7 +100,8 @@ export const builtinMcpServers = [
     })),
     supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
     access: 'mixed',
-    authorization: 'conversation-scoped'
+    authorization: 'conversation-scoped',
+    location: 'anywhere'
   },
   {
     id: 'builtin-browser',
@@ -109,7 +118,19 @@ export const builtinMcpServers = [
     supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
     access: 'mixed',
     authorization: 'conversation-scoped',
+    location: 'local',
     computerCapabilityId: 'host-browser-control'
+  },
+  {
+    id: 'computer-use',
+    name: '电脑操作',
+    description:
+      '通过内置的 Cua Driver 查看并操作本机真实桌面：读取应用界面与截图，点击、输入、快捷键、窗口与菜单操作，以及浏览器自动化和操作录制。默认后台执行，不抢占你的鼠标与焦点。',
+    tools: computerUseToolCatalog,
+    supportedAssignments: ['model', 'opencode', 'continue', 'pi'],
+    access: 'mixed',
+    authorization: 'conversation-scoped',
+    location: 'local'
   }
 ] as const satisfies readonly BuiltinMcpServerSummary[]
 

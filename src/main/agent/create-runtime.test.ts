@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ResolvedRuntimeSettings } from '../runtime-settings-store'
 import type { BrowserToolService } from '../browser/browser-model-tools'
-import { defaultRuntimeCustomizationSettings } from '../../shared/contracts'
+import { defaultContextCompressionSettings, defaultRuntimeCustomizationSettings } from '../../shared/contracts'
 import {
   createAgentRuntime,
   createModelProfileRuntime
@@ -122,7 +122,7 @@ describe('createAgentRuntime model compatibility', () => {
         { deepseekHarnessLauncher: vi.fn() }
       )
     ).toThrow(
-      'DeepSeek Harness 需要使用 API Key 的 OpenAI 兼容 Chat Completions 模型连接'
+      'DeepSeek Harness 需要使用 API Key 的 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 模型连接'
     )
   })
 
@@ -417,6 +417,46 @@ describe('createAgentRuntime model compatibility', () => {
 
       expect(runtime.requiresToolApproval).toBe(false)
       await runtime.dispose()
+    }
+  )
+
+  it.each([
+    ['opencode', true, 150_000],
+    ['opencode', false, undefined],
+    ['pi', true, 150_000],
+    ['pi', false, undefined]
+  ] as const)(
+    'passes the compression threshold to %s only when automatic compression is %s',
+    (provider, enabled, expected) => {
+      const acquire = vi.fn<(...args: unknown[]) => never>(() => ({}) as never)
+      const profile = {
+        id: '00000000-0000-4000-8000-000000000062',
+        name: 'Pi',
+        baseUrl: 'https://gateway.example/v1',
+        modelName: 'model',
+        protocol: 'openai-chat-completions' as const,
+        authentication: 'api-key' as const,
+        imageGenerationQuality: 'auto' as const,
+        apiKey: 'key'
+      }
+      createAgentRuntime(
+        process.cwd(),
+        settings({
+          provider,
+          ...(provider === 'pi' ? { modelProfiles: [profile], defaultModelProfileId: profile.id } : {}),
+          contextCompression: {
+            ...defaultContextCompressionSettings,
+            enabled,
+            triggerTokens: 150_000
+          }
+        }),
+        {
+          localRuntimeRegistry: { acquire } as never,
+          ...(provider === 'pi' ? { pi: {} as never } : {})
+        }
+      )
+      const configuration = acquire.mock.calls[0]?.[1] as { compactionTriggerTokens?: number }
+      expect(configuration.compactionTriggerTokens).toBe(expected)
     }
   )
 
