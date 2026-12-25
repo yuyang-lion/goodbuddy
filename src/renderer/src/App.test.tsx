@@ -6441,7 +6441,7 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
-  it("does not present the compression threshold as a context-window percentage", async () => {
+  it("measures the context ring against the compression line, not the event's trigger", async () => {
     const settings = await api.settings.getRuntime();
     vi.mocked(api.settings.getRuntime).mockResolvedValueOnce({
       ...settings,
@@ -6483,11 +6483,14 @@ describe("App", () => {
     expect(
       screen.getByText("当前上下文 22.0K · 压缩线 12.0K"),
     ).toBeInTheDocument();
+    // With auto-compression on, 100% means the configured compression line
+    // (12K here); past it the number keeps counting while the ring stays full.
     expect(
-      screen.queryByRole("progressbar", {
+      screen.getByRole("progressbar", {
         name: "当前上下文使用量",
       }),
-    ).not.toBeInTheDocument();
+    ).toHaveAttribute("aria-valuemax", "12000");
+    expect(screen.getByText("183%")).toBeInTheDocument();
     expect(screen.queryByText("110%")).not.toBeInTheDocument();
 
     act(() => {
@@ -6507,6 +6510,7 @@ describe("App", () => {
     expect(
       screen.getByText("当前上下文 ≈9.4K · 压缩线 12.0K"),
     ).toBeInTheDocument();
+    expect(screen.getByText("78%")).toBeInTheDocument();
     expect(
       screen.queryByText("当前上下文 22.0K · 压缩线 12.0K"),
     ).not.toBeInTheDocument();
@@ -12306,7 +12310,11 @@ describe("App", () => {
       });
     });
     expect(screen.getByText(/当前上下文 9\.0K/u)).toBeInTheDocument();
-    expect(screen.queryByText(/压缩线/u)).not.toBeInTheDocument();
+    // The trigger line only lives in the meter's hover card, not in the footer.
+    expect(
+      screen.getByText(/自动压缩线/u).closest('[role="tooltip"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText(/当前上下文 9\.0K · 压缩线/u)).not.toBeInTheDocument();
     const currentRuntimeSelectionKey = `model:${modelProfileId}`;
     await waitFor(() =>
       expect(api.conversations.saveLocal).toHaveBeenCalledWith([
@@ -15624,7 +15632,7 @@ describe("App", () => {
     render(<App />)
     await screen.findByRole('button', { name: '魔法笔记' })
     const nav = () => within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('button').map(button => button.textContent)
-    expect(nav()).toEqual(['对话', '魔法笔记', '知识库', '监督者', '运行记录'])
+    expect(nav()).toEqual(['对话', '魔法笔记', '知识库', '监督者', '主机管理', '运行记录'])
     fireEvent.click(screen.getByRole('button', { name: '应用' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '管理应用与工具' }))
     const dialog = screen.getByRole('dialog', { name: '应用中心' })
@@ -15632,6 +15640,12 @@ describe("App", () => {
     expect(within(dialog).queryByRole('switch', { name: '本机推理监控常驻左侧菜单' })).not.toBeInTheDocument()
     const pin = within(dialog).getByRole('switch', { name: '主机管理常驻左侧菜单' })
     await waitFor(() => expect(pin).toBeEnabled())
+    expect(pin).toBeChecked()
+    fireEvent.click(pin)
+    await waitFor(() => {
+      expect(pin).not.toBeChecked()
+      expect(pin).toBeEnabled()
+    })
     fireEvent.click(pin)
     await waitFor(() => expect(within(dialog).getByRole('switch', { name: '主机管理常驻左侧菜单' })).toBeChecked())
     fireEvent.click(within(dialog).getByRole('switch', { name: '知识库常驻左侧菜单' }))
@@ -16085,7 +16099,7 @@ describe("App", () => {
     render(<App />)
     await waitFor(() => expect(api.updates!.getSettings).toHaveBeenCalled())
     const nav = screen.getByRole('button', { name: '应用' })
-    expect(within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('button').map(button => button.textContent)).toEqual(['对话', '知识库', '监督者', '运行记录'])
+    expect(within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('button').map(button => button.textContent)).toEqual(['对话', '知识库', '监督者', '主机管理', '运行记录'])
     fireEvent.click(screen.getByRole('button', { name: '知识库' }))
     const workspace = await screen.findByLabelText('知识工作区')
     fireEvent.click(screen.getByRole('button', { name: '应用' }))
@@ -16261,10 +16275,11 @@ describe("App", () => {
     fireEvent.click(screen.getByRole('switch', { name: '常驻左侧菜单' }))
     await screen.findByText('无法确认保存结果，请重新读取后再修改。')
     const pin = screen.getByRole('switch', { name: '常驻左侧菜单' })
-    expect(pin).not.toBeChecked()
+    expect(pin).toBeChecked()
     expect(pin).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '重新读取' }))
     await waitFor(() => expect(pin).not.toBeDisabled())
+    expect(pin).toBeChecked()
     expect(updates.updateSettings).toHaveBeenCalledOnce()
   })
 

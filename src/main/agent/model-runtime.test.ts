@@ -12,6 +12,7 @@ import {
   type ModelToolResult
 } from './model-tool-provider'
 import { ModelAgentRuntime, noModelTools } from './model-runtime'
+import { buildContinuePrompt } from './continue-runtime'
 import type { RuntimeEvent } from './runtime'
 import { SubagentScheduler } from '../assistant/subagent-scheduler'
 import { LocalWorkspaceAccess } from '../workspace'
@@ -232,6 +233,36 @@ function createToolProvider(
 }
 
 describe('ModelAgentRuntime', () => {
+  it('sends all 137 tools with more than 512 KiB of definitions', async () => {
+    const tools = Array.from({ length: 137 }, (_, index) => ({
+      name: `tool_${index}`,
+      displayName: `Tool ${index}`,
+      description: 'x'.repeat(4096),
+      inputSchema: { type: 'object', properties: {} },
+      source: 'builtin' as const
+    }))
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }]
+    }))
+    const runtime = new ModelAgentRuntime({
+      baseUrl: 'https://example.test',
+      model: 'test-model',
+      protocol: 'openai-chat-completions',
+      authentication: 'none',
+      toolProvider: createToolProvider({ listTools: async () => tools }),
+      fetcher
+    })
+    for await (const event of runtime.run({
+      requestId: crypto.randomUUID(), conversationId: 'large-tools', prompt: 'hello'
+    }, new AbortController().signal)) {
+      expect(event).toBeDefined()
+    }
+    const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))
+    expect(body.tools).toEqual(tools.map(({ name, description, inputSchema }) => ({
+      type: 'function', function: { name, description, parameters: inputSchema }
+    })))
+  })
+
   it('rejects images when the model connection disables image input', async () => {
     const fetcher = vi.fn<typeof fetch>()
     const runtime = new ModelAgentRuntime({
@@ -931,6 +962,81 @@ describe('ModelAgentRuntime', () => {
     expect(events).toContainEqual(
       expect.objectContaining({ type: 'text', delta: '继续回答' })
     )
+  })
+
+  it.each([true, false])('summarizes Continue history before send only past the shared line (enabled: %s)', async (enabled) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(createEventStream('CONTINUE_SUMMARY'), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' }
+      })
+    )
+    const runtime = new ModelAgentRuntime({
+      toolProvider: noModelTools,
+      apiKey: 'test-key',
+      baseUrl: 'https://bigtoken.ai',
+      model: 'sonnet-5',
+      protocol: 'anthropic-messages',
+      authentication: 'api-key',
+      fetcher,
+      contextCompression: {
+        settings: {
+          enabled,
+          triggerTokens: 20_000,
+          recentRawTokens: 5_000,
+          modelSource: { kind: 'current' },
+          summaryPrompt: 'Summarize earlier history.'
+        },
+        contextWindowTokens: 128_000
+      }
+    })
+    const ids = Array.from({ length: 4 }, () => crypto.randomUUID())
+    const request = {
+      requestId: crypto.randomUUID(),
+      conversationId: crypto.randomUUID(),
+      prompt: 'current request',
+      runtimeSelection: { provider: 'continue' as const },
+      history: [
+        { role: 'user' as const, content: `EARLIER ${'word '.repeat(30_000)}` },
+        { role: 'assistant' as const, content: 'earlier answer' },
+        { role: 'user' as const, content: 'recent question' },
+        { role: 'assistant' as const, content: 'recent answer' }
+      ],
+      historyMessageIds: ids
+    }
+    const small = { ...request, history: request.history.slice(2), historyMessageIds: ids.slice(2) }
+    const events: RuntimeEvent[] = []
+    const collect = async (input: typeof request) => {
+      const generator = runtime.compactBeforeSend(input, new AbortController().signal)
+      while (true) {
+        const step = await generator.next()
+        if (step.done) return step.value
+        events.push(step.value)
+      }
+    }
+
+    await expect(collect(small)).resolves.toBe(small)
+    const prepared = await collect(request)
+    if (!enabled) {
+      expect(prepared).toBe(request)
+      expect(fetcher).not.toHaveBeenCalled()
+      return
+    }
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(events.map(event => event.type)).toEqual([
+      'context-compression', 'model-usage', 'context-compression'
+    ])
+    expect(prepared.contextCompressionState).toMatchObject({
+      coveredMessageCount: 2,
+      coveredFromMessageId: ids[0],
+      coveredThroughMessageId: ids[1],
+      summary: 'CONTINUE_SUMMARY'
+    })
+    // Continue verifies the coverage digest the model Runtime produced.
+    const prompt = buildContinuePrompt(prepared)
+    expect(prompt).toContain('CONTINUE_SUMMARY')
+    expect(prompt).toContain('recent question')
+    expect(prompt).not.toContain('EARLIER')
   })
 
   it.each(['continue', 'model'] as const)('manually compacts %s history even when automatic compression is disabled', async (provider) => {

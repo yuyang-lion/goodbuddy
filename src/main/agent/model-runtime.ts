@@ -3846,20 +3846,6 @@ export class ModelAgentRuntime implements AgentRuntime {
       toolsByName: Map<string, ModelToolDefinition>
     }> => {
       const tools = await this.toolProvider.listTools(toolContext, signal)
-      // 128 is the common provider ceiling for tools in one request.
-      if (tools.length > 128) {
-        throw new Error(`直连模型工具共 ${tools.length} 个，超过 128 个上限，请关闭部分内置 MCP 或自定义 MCP`)
-      }
-      const toolPayload = JSON.stringify(
-        tools.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema
-        }))
-      )
-      if (Buffer.byteLength(toolPayload) > 512 * 1024) {
-        throw new Error('直连模型工具定义超过 512KB 安全限制')
-      }
       const toolsByName = new Map(
         tools.map((tool) => [tool.name, tool])
       )
@@ -4493,6 +4479,67 @@ export class ModelAgentRuntime implements AgentRuntime {
       },
       ...(usageEvents.length > 0 ? { usageEvents } : {})
     }
+  }
+
+  /**
+   * Summarizes older history for another Runtime before it sends the
+   * request, at the same shared line the direct model compacts at. Yields the
+   * compression and summary usage events and returns the request carrying
+   * the new persisted coverage state.
+   */
+  async *compactBeforeSend(
+    request: AgentExecutionRequest,
+    signal: AbortSignal
+  ): AsyncGenerator<RuntimeEvent, AgentExecutionRequest, void> {
+    if (
+      !this.options.contextCompression?.settings.enabled ||
+      this.options.protocol === 'openai-images-generations' ||
+      !this.isConfigured() ||
+      !request.history?.length
+    ) {
+      return request
+    }
+    if (request.contextCompressionState) {
+      this.conversationSummaries.set(request.conversationId, {
+        ...request.contextCompressionState
+      })
+    } else {
+      this.conversationSummaries.delete(request.conversationId)
+    }
+    let conversationState = request.contextCompressionState
+    try {
+      const preparation = this.prepareCompressedRequest(
+        {
+          ...request,
+          history: request.history.map((message, index) => ({
+            ...message,
+            id: request.historyMessageIds?.[index]
+          }))
+        },
+        signal
+      )
+      while (true) {
+        const step = await preparation.next()
+        if (step.done) {
+          break
+        }
+        const event = step.value
+        if (
+          event.type === 'context-compression' &&
+          event.state === 'completed' &&
+          event.conversationState
+        ) {
+          conversationState = event.conversationState
+        }
+        yield event
+      }
+    } finally {
+      // The caller persists the state; keep no per-conversation copy here.
+      this.conversationSummaries.delete(request.conversationId)
+    }
+    return conversationState === request.contextCompressionState
+      ? request
+      : { ...request, contextCompressionState: conversationState }
   }
 
   async releaseConversation(conversationId: string): Promise<void> {
